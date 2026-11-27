@@ -81,6 +81,7 @@ function readChange(board, change) {
   if (!group) return undefined;
   if (change.type === 'groupTitle') return group.title;
   if (change.type === 'move') return [group.x, group.y];
+  if (change.type === 'taskOrder') return group.tasks.map(task => task.id).filter(id => change.order.includes(id));
   const task = group.tasks.find(task => task.id === (change.task?.id ?? change.t));
   if (change.type === 'addTask' || change.type === 'removeTask') return task ?? null;
   return change.type === 'done' ? task?.done : task?.text;
@@ -89,6 +90,7 @@ function readChange(board, change) {
 function intendedValue(change) {
   switch (change.type) {
     case 'replace': return change.board;
+    case 'taskOrder': return change.order;
     case 'move': return [change.x, change.y];
     case 'addGroup': return change.group;
     case 'addTask': return change.task;
@@ -101,6 +103,7 @@ function intendedValue(change) {
 
 function canApply(board, change, current) {
   if (current === undefined) return false;
+  if (change.type === 'taskOrder') return current.length === change.order.length;
   if (change.type === 'addGroup') return current === null && board.groups.length < 150;
   if (change.type === 'addTask') {
     const group = board.groups.find(group => group.id === change.g);
@@ -157,6 +160,14 @@ function apply(b, o) {
       g.x = o.x;
       g.y = o.y;
       break;
+    case 'taskOrder': {
+      const tasks = new Map(g.tasks.map(task => [task.id, task]));
+      if (new Set(o.order).size !== o.order.length || !o.order.every(id => tasks.has(id))) break;
+      const ordered = new Set(o.order);
+      let index = 0;
+      g.tasks = g.tasks.map(task => ordered.has(task.id) ? tasks.get(o.order[index++]) : task);
+      break;
+    }
     case 'addTask':
       if (!g.tasks.some(t => t.id === o.task.id)) g.tasks.push(clone(o.task));
       break;

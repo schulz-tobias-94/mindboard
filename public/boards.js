@@ -86,6 +86,7 @@ function deleteBoard(key, title) {
     if (deleted !== true) throw Error('This browser could not authorize deletion.');
     removeStored(ownerKey(key));
     removeStored(roomKey(key));
+    removeStored(roomKey(key) + '.hideCompleted');
     for (const name of Object.keys(localStorage)) {
       if (name.startsWith(queueKey(key))) removeStored(name);
     }

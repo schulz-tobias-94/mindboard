@@ -153,6 +153,46 @@ projectName.addEventListener('keydown', e => {
     e.target.blur();
   }
 });
+const taskViewKey = () => (room ? roomKey() : localKey) + '.hideCompleted';
+const savedHiddenGroups = read(taskViewKey());
+const hiddenGroups = new Set(Array.isArray(savedHiddenGroups) ? savedHiddenGroups : []);
+let taskDrag = null;
+
+function reorderTasks(group, visible, from, to, focus) {
+  if (from === to) return false;
+  const order = visible.map(task => task.id);
+  const [id] = order.splice(from, 1);
+  order.splice(to, 0, id);
+  const visibleIds = new Set(order);
+  const before = group.tasks.map(task => task.id);
+  let index = 0;
+  return commit({
+    type: 'taskOrder',
+    g: group.id,
+    order: before.map(id => visibleIds.has(id) ? order[index++] : id)
+  }, focus, true, before);
+}
+
+function taskDropIndex(event, drag) {
+  const bounds = drag.list.getBoundingClientRect();
+  if (event.clientX < bounds.left || event.clientX > bounds.right ||
+      event.clientY < bounds.top || event.clientY > bounds.bottom) return null;
+  const index = drag.rows.findIndex(row => {
+    const rect = row.getBoundingClientRect();
+    return event.clientY < rect.top + rect.height / 2;
+  });
+  return index < 0 ? drag.rows.length : index;
+}
+
+function markTaskDrop(event) {
+  const d = taskDrag;
+  const index = taskDropIndex(event, d);
+  d.rows.forEach((row, i) => {
+    row.classList.toggle('drop-before', i === index);
+    row.classList.toggle('drop-after', i === d.rows.length - 1 && index === d.rows.length);
+  });
+}
+
 function render(focus) {
   const active = document.activeElement;
   const focused = focus || active?.dataset?.focus;
@@ -211,8 +251,20 @@ function render(focus) {
     meta.append(mr, track);
     card.append(meta);
     const tasks = el('div', 'tasks');
-    if (!g.tasks.length) tasks.append(el('div', 'empty', 'No tasks yet. Add one below.'));
-    for (const task of g.tasks) {
+    const hidden = hiddenGroups.has(g.id);
+    const visible = hidden ? g.tasks.filter(task => !task.done) : g.tasks;
+    const toggle = button(hidden ? 'Show completed' : 'Hide completed',
+      (hidden ? 'Show' : 'Hide') + ' completed tasks in ' + g.title, () => {
+        if (hidden) hiddenGroups.delete(g.id);
+        else hiddenGroups.add(g.id);
+        write(taskViewKey(), [...hiddenGroups]);
+        render(toggle.dataset.focus);
+      }, 'task-filter');
+    toggle.dataset.focus = 'filter-' + g.id;
+    meta.append(toggle);
+    if (!visible.length) tasks.append(el('div', 'empty',
+      g.tasks.length ? 'All tasks are completed and hidden.' : 'No tasks yet. Add one below.'));
+    for (const [index, task] of visible.entries()) {
       const row = el('div', 'task' + (task.done ? ' done' : '')),
         check = el('input');
       check.type = 'checkbox';
@@ -220,7 +272,9 @@ function render(focus) {
       check.setAttribute('aria-label', 'Complete ' + task.text);
       check.dataset.focus = 'check-' + task.id;
       check.addEventListener('change', () => {
-        if (!commit({ type: 'done', g: g.id, t: task.id, done: check.checked }, null, true, task.done)) {
+        const nearby = visible[index + 1] ?? visible[index - 1];
+        const focus = hidden && check.checked ? nearby ? 'check-' + nearby.id : toggle.dataset.focus : null;
+        if (!commit({ type: 'done', g: g.id, t: task.id, done: check.checked }, focus, true, task.done)) {
           check.checked = task.done;
         }
       });
@@ -246,6 +300,35 @@ function render(focus) {
         g: g.id,
         t: task.id
       }, null, true, task)));
+      if (visible.length > 1) {
+        const grip = el('span', 'task-grip', '⠿');
+        grip.title = 'Drag task';
+        grip.setAttribute('aria-hidden', 'true');
+        grip.addEventListener('pointerdown', event => {
+          if (event.button !== 0 || taskDrag || drag || panDrag || !initialized || creating) return;
+          event.preventDefault();
+          if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+          taskDrag = { pid: event.pointerId, group: g, visible, from: index, list: tasks,
+            rows: [...tasks.children].filter(child => child !== row), row };
+          row.classList.add('task-dragging');
+          vp.setPointerCapture(event.pointerId);
+        });
+        row.append(grip);
+      }
+      for (const [direction, offset, symbol] of [['up', -1, '↑'], ['down', 1, '↓']]) {
+        const to = index + offset;
+        const available = to >= 0 && to < visible.length;
+        const key = value => 'task-' + value + '-' + task.id;
+        const move = button(symbol, 'Move ' + task.text + ' ' + direction, () => {
+          if (!available) return;
+          const nextFocus = to + offset >= 0 && to + offset < visible.length ?
+            direction : direction === 'up' ? 'down' : 'up';
+          reorderTasks(g, visible, index, to, key(nextFocus));
+        }, 'iconbtn task-move');
+        move.dataset.focus = key(direction);
+        move.disabled = !available;
+        row.append(move);
+      }
       tasks.append(row);
     }
     card.append(tasks);
@@ -348,7 +431,7 @@ function zoom(f, cx, cy) {
   transform();
 }
 function startDrag(e, g, card) {
-  if (e.button !== 0 || drag || !initialized || creating) return;
+  if (e.button !== 0 || drag || taskDrag || !initialized || creating) return;
   e.preventDefault();
   e.stopPropagation();
   if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
@@ -369,7 +452,7 @@ function startDrag(e, g, card) {
 }
 const vp = $('viewport');
 vp.addEventListener('pointerdown', e => {
-  if (e.button !== 0 || e.target.closest('.group,.hub,.tools,.blocking,.toast')) return;
+  if (e.button !== 0 || taskDrag || e.target.closest('.group,.hub,.tools,.blocking,.toast')) return;
   e.preventDefault();
   panDrag = {
     pid: e.pointerId,
@@ -382,7 +465,9 @@ vp.addEventListener('pointerdown', e => {
   vp.classList.add('panning');
 });
 vp.addEventListener('pointermove', e => {
-  if (drag && e.pointerId === drag.pid) {
+  if (taskDrag && e.pointerId === taskDrag.pid) {
+    markTaskDrop(e);
+  } else if (drag && e.pointerId === drag.pid) {
     const x = drag.x + (e.clientX - drag.startX) / scale,
       y = drag.y + (e.clientY - drag.startY) / scale;
     drag.card.style.left = Math.max(-12000, Math.min(12000, x)) + 'px';
@@ -397,6 +482,16 @@ vp.addEventListener('pointermove', e => {
   }
 });
 function endPointer(e) {
+  if (taskDrag && e.pointerId === taskDrag.pid) {
+    const d = taskDrag;
+    taskDrag = null;
+    const to = e.type === 'pointerup' ? taskDropIndex(e, d) : null;
+    d.row.classList.remove('task-dragging');
+    d.rows.forEach(row => { row.classList.remove('drop-before'); row.classList.remove('drop-after'); });
+    if (to !== null && reorderTasks(d.group, d.visible, d.from, to)) return;
+    if (needsRender) render();
+    return;
+  }
   if (drag && e.pointerId === drag.pid) {
     const d = drag;
     drag = null;
@@ -418,6 +513,7 @@ function endPointer(e) {
 }
 vp.addEventListener('pointerup', endPointer);
 vp.addEventListener('pointercancel', endPointer);
+vp.addEventListener('lostpointercapture', endPointer);
 vp.addEventListener('wheel', e => {
   e.preventDefault();
   zoom(Math.exp(-e.deltaY * .0014), e.clientX, e.clientY);

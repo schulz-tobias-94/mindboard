@@ -78,12 +78,12 @@ async function rpc(name, args) {
 }
 
 function safeRender() {
-  if (drag || document.activeElement?.matches('input[type=text]')) needsRender = true;
+  if (drag || taskDrag || document.activeElement?.matches('input[type=text]')) needsRender = true;
   else render();
 }
 
 document.addEventListener('focusout', () => setTimeout(() => {
-  if (needsRender && !drag && !document.activeElement?.matches('input[type=text]')) render();
+  if (needsRender && !drag && !taskDrag && !document.activeElement?.matches('input[type=text]')) render();
 }, 0));
 
 function block(title, message, retry = false, review = null) {
@@ -98,7 +98,7 @@ function block(title, message, retry = false, review = null) {
 function showConflict(review) {
   const { change } = review.entry;
   const name = {
-    title: 'Project title', groupTitle: 'Group title', taskText: 'Task text', done: 'Task completion',
+    title: 'Project title', groupTitle: 'Group title', taskText: 'Task text', taskOrder: 'Task order', done: 'Task completion',
     move: 'Group position', removeGroup: 'Group deletion', removeTask: 'Task deletion',
     addGroup: 'New group', addTask: 'New task', replace: 'Board import'
   }[change.type];
@@ -233,6 +233,8 @@ async function share() {
     try {
       const created = await createSharedBoard(board);
       room = created.key;
+      hiddenGroups.clear();
+      safeRender();
       base = board;
       rev = created.rev;
       location.hash = 'board=' + room;

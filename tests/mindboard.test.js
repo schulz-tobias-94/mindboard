@@ -345,3 +345,56 @@ test('local mode keeps My Boards available and disables shared creation', () => 
   assert.equal(local.ids.newBoard.disabled, true);
   assert.equal(local.ids.groups.children.length, 4);
 });
+
+test('task buttons and pointer drops reorder tasks while group filters stay local', async () => {
+  const local = app();
+  const first = () => local.ids.groups.children[0];
+  const rows = () => first().children[3].children;
+  const names = () => local.snapshot().groups[0].tasks.map(task => task.text);
+  const filter = () => first().children[2].children[2];
+  filter().click();
+  assert.equal(rows().length, 2);
+  assert.equal(local.ids.groups.children[1].children[3].children.length, 3);
+  rows()[0].children.at(-1).click();
+  assert.deepEqual(names(), ['Define goals', 'Set deadlines', 'Create concept']);
+  const reloaded = app({ storage: local.storage });
+  assert.equal(reloaded.ids.groups.children[0].children[3].children.length, 2);
+  filter().click();
+
+  first().children[3].getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 90});
+  rows().forEach((row, i) => {
+    row.getBoundingClientRect = () => ({top: i * 30, height: 30});
+  });
+  const grip = rows()[2].children[3];
+  grip.fire('pointerdown', { button: 0, pointerId: 1 });
+  local.ids.viewport.fire('pointerup', { pointerId: 1, clientX: 300, clientY: 10 });
+  assert.equal(names()[2], 'Create concept');
+  grip.fire('pointerdown', { button: 0, pointerId: 2 });
+  local.ids.viewport.fire('pointermove', { pointerId: 2, clientX: 30, clientY: 10 });
+  local.ids.viewport.fire('pointerup', { pointerId: 2, clientX: 30, clientY: 10 });
+  assert.deepEqual(names(), ['Create concept', 'Define goals', 'Set deadlines']);
+  local.ids.export.click();
+  local.ids.file.files = [local.download()];
+  await local.ids.file.onchange();
+  assert.deepEqual(names(), ['Create concept', 'Define goals', 'Set deadlines']);
+});
+
+test('shared ordering preserves concurrent task data and flags a concurrent reorder', async () => {
+  const { fetch, boards } = database();
+  const row = boards.get(key);
+  row.board.groups[0].tasks.push({ id: 'a2', text: 'Second', done: false }, { id: 'a3', text: 'Third', done: false });
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  await first.idle();
+  first.commit({ type: 'done', g: 'group', t: 'task', done: true });
+  first.commit({ type: 'addTask', g: 'group', task: { id: 'a4', text: 'New', done: false } });
+  await first.idle();
+  await first.poll();
+  second.commit({ type: 'taskOrder', g: 'group', order: ['a2', 'task', 'a3'] });
+  await second.idle();
+  assert.deepEqual(boards.get(key).board.groups[0].tasks.map(t => t.id), ['a2', 'task', 'a3', 'a4']);
+  assert.equal(boards.get(key).board.groups[0].tasks[1].done, true);
+  first.commit({ type: 'taskOrder', g: 'group', order: ['a3', 'a2', 'task', 'a4'] });
+  await first.idle();
+  assert.match(first.ids.blockMessage.textContent, /Task order changed/);
+});
