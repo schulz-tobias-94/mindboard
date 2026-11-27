@@ -351,7 +351,10 @@ test('task buttons and pointer drops reorder tasks while group filters stay loca
   const first = () => local.ids.groups.children[0];
   const rows = () => first().children[3].children;
   const names = () => local.snapshot().groups[0].tasks.map(task => task.text);
-  const filter = () => first().children[2].children[2];
+  const controls = () => first().children[2].children[2].children;
+  const filter = () => controls()[0];
+  assert.equal(rows()[0].children.length, 4);
+  controls()[1].click();
   filter().click();
   assert.equal(rows().length, 2);
   assert.equal(local.ids.groups.children[1].children[3].children.length, 3);
@@ -365,7 +368,7 @@ test('task buttons and pointer drops reorder tasks while group filters stay loca
   rows().forEach((row, i) => {
     row.getBoundingClientRect = () => ({top: i * 30, height: 30});
   });
-  const grip = rows()[2].children[3];
+  const grip = rows()[2].children[4];
   grip.fire('pointerdown', { button: 0, pointerId: 1 });
   local.ids.viewport.fire('pointerup', { pointerId: 1, clientX: 300, clientY: 10 });
   assert.equal(names()[2], 'Create concept');
@@ -397,4 +400,62 @@ test('shared ordering preserves concurrent task data and flags a concurrent reor
   first.commit({ type: 'taskOrder', g: 'group', order: ['a3', 'a2', 'task', 'a4'] });
   await first.idle();
   assert.match(first.ids.blockMessage.textContent, /Task order changed/);
+});
+
+test('urgency and adjustable width persist, with per-group editing controls', async () => {
+  const local = app();
+  const group = () => local.ids.groups.children[0];
+  const controls = () => group().children[2].children[2].children;
+  const row = () => group().children[3].children[0];
+  assert.equal(row().children[3].textContent, '–');
+  controls()[1].click();
+  assert.equal(row().children[4].className, 'task-grip');
+  controls()[2].click();
+  assert.equal(row().children.length, 4);
+  assert.equal(local.ids.groups.children[1].children[3].children[0].children[3].tag, 'span');
+  row().children[3].value = '5';
+  row().children[3].fire('change');
+  controls()[2].click();
+  assert.equal(row().children[3].textContent, 5);
+
+  const handle = () => group().children[2].children[3];
+  assert.equal(group().style.width, '302px');
+  handle().fire('keydown', { key: 'ArrowRight' });
+  assert.equal(group().style.width, '318px');
+  handle().fire('pointerdown', { button: 0, pointerId: 8, clientX: 60 });
+  local.ids.viewport.fire('pointermove', { pointerId: 8, clientX: 2000 });
+  assert.equal(group().style.width, '760px');
+  local.ids.viewport.fire('pointercancel', { pointerId: 8 });
+  assert.equal(group().style.width, '318px');
+  handle().fire('pointerdown', { button: 0, pointerId: 9, clientX: 60 });
+  local.ids.viewport.fire('pointerup', { pointerId: 9, clientX: -2000 });
+  assert.equal(group().style.width, '260px');
+
+  local.ids.export.click();
+  local.ids.file.files = [local.download()];
+  await local.ids.file.onchange();
+  const restored = app({ storage: local.storage }).snapshot().groups[0];
+  assert.equal(restored.width, 260);
+  assert.equal(restored.tasks[0].urgency, 5);
+  controls()[2].click();
+  row().children[3].value = '';
+  row().children[3].fire('change');
+  assert.equal(local.snapshot().groups[0].tasks[0].urgency, undefined);
+});
+
+test('shared width and urgency merge and competing urgency prompts for review', async () => {
+  const { fetch, boards } = database();
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  await first.idle();
+  first.commit({ type: 'groupWidth', g: 'group', width: 450 });
+  await first.idle();
+  second.commit({ type: 'urgency', g: 'group', t: 'task', urgency: 4 });
+  await second.idle();
+  const group = boards.get(key).board.groups[0];
+  assert.equal(group.width, 450);
+  assert.equal(group.tasks[0].urgency, 4);
+  first.commit({ type: 'urgency', g: 'group', t: 'task', urgency: 2 });
+  await first.idle();
+  assert.match(first.ids.blockMessage.textContent, /Task urgency changed/);
 });

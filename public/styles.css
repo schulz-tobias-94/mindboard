@@ -584,3 +584,53 @@ button:disabled {
 .task.drop-after {
   box-shadow: inset 0 -2px var(--accent);
 }
+
+.group-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.group-controls .task-filter {
+  margin: 0;
+}
+
+.group-controls [aria-pressed=true] {
+  background: #e8edfb;
+  color: var(--accent);
+}
+
+.urgency-badge {
+  flex: none;
+  min-width: 17px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 5px;
+  background: #e8edfb;
+  color: var(--accent);
+}
+
+.task-urgency {
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+  color: inherit;
+}
+
+.card-resize {
+  position: absolute;
+  right: 0;
+  top: 45px;
+  width: 13px;
+  height: 28px;
+  cursor: ew-resize;
+  touch-action: none;
+  border-right: 3px solid var(--group);
+}
+
+.card-resize:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

@@ -157,6 +157,14 @@ const taskViewKey = () => (room ? roomKey() : localKey) + '.hideCompleted';
 const savedHiddenGroups = read(taskViewKey());
 const hiddenGroups = new Set(Array.isArray(savedHiddenGroups) ? savedHiddenGroups : []);
 let taskDrag = null;
+let cardResize = null;
+const groupModes = new Map();
+
+function resizeGroup(group, width, focus) {
+  const before = cardWidth(group.width);
+  return width !== before && commit({ type: 'groupWidth', g: group.id, width }, focus, true, before);
+}
+
 
 function reorderTasks(group, visible, from, to, focus) {
   if (from === to) return false;
@@ -207,6 +215,7 @@ function render(focus) {
     card.dataset.group = g.id;
     card.style.left = g.x + 'px';
     card.style.top = g.y + 'px';
+    card.style.width = cardWidth(g.width) + 'px';
     card.style.setProperty('--group', t.complete ? '#41947d' : colors[g.color]);
     card.append(el('div', 'stripe'));
     const head = el('div', 'head');
@@ -241,6 +250,30 @@ function render(focus) {
       startDrag(e, g, card);
     });
     card.append(head);
+    const width = cardWidth(g.width);
+    const resize = el('div', 'card-resize');
+    resize.tabIndex = 0;
+    resize.title = 'Resize group';
+    resize.dataset.focus = 'resize-' + g.id;
+    resize.setAttribute('role', 'separator');
+    resize.setAttribute('aria-label', 'Resize ' + g.title);
+    resize.setAttribute('aria-orientation', 'vertical');
+    resize.setAttribute('aria-valuemin', minCardWidth);
+    resize.setAttribute('aria-valuemax', maxCardWidth);
+    resize.setAttribute('aria-valuenow', width);
+    resize.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      if (!cardResize) resizeGroup(g, cardWidth(width + (event.key === 'ArrowRight' ? 16 : -16)), resize.dataset.focus);
+    });
+    resize.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || cardResize || drag || taskDrag || panDrag || !initialized || creating) return;
+      event.preventDefault();
+      resize.focus({ preventScroll: true });
+      cardResize = { pid: event.pointerId, group: g, card, resize, width, x: event.clientX, scale };
+      vp.setPointerCapture(event.pointerId);
+    });
+
     const meta = el('div', 'group-meta'),
       mr = el('div', 'meta-row');
     mr.append(el('span', '', t.complete ? '✓ Completed' : `${t.done} / ${t.n} tasks`), el('strong', '', t.p + '%'));
@@ -251,6 +284,7 @@ function render(focus) {
     meta.append(mr, track);
     card.append(meta);
     const tasks = el('div', 'tasks');
+    const mode = groupModes.get(g.id);
     const hidden = hiddenGroups.has(g.id);
     const visible = hidden ? g.tasks.filter(task => !task.done) : g.tasks;
     const toggle = button(hidden ? 'Show completed' : 'Hide completed',
@@ -261,7 +295,19 @@ function render(focus) {
         render(toggle.dataset.focus);
       }, 'task-filter');
     toggle.dataset.focus = 'filter-' + g.id;
-    meta.append(toggle);
+    const controls = el('div', 'group-controls');
+    controls.append(toggle);
+    for (const [value, label] of [['reorder', 'Reorder'], ['urgency', 'Urgency']]) {
+      const control = button(label, label + ' tasks in ' + g.title, () => {
+        if (mode === value) groupModes.delete(g.id);
+        else groupModes.set(g.id, value);
+        render(control.dataset.focus);
+      }, 'task-filter');
+      control.dataset.focus = value + '-' + g.id;
+      control.setAttribute('aria-pressed', mode === value);
+      controls.append(control);
+    }
+    meta.append(controls);
     if (!visible.length) tasks.append(el('div', 'empty',
       g.tasks.length ? 'All tasks are completed and hidden.' : 'No tasks yet. Add one below.'));
     for (const [index, task] of visible.entries()) {
@@ -300,12 +346,36 @@ function render(focus) {
         g: g.id,
         t: task.id
       }, null, true, task)));
-      if (visible.length > 1) {
+      const level = taskUrgency(task.urgency);
+      if (mode === 'urgency') {
+        const select = el('select', 'task-urgency');
+        select.dataset.focus = 'urgency-task-' + task.id;
+        select.setAttribute('aria-label', 'Urgency of ' + task.text);
+        for (const value of ['', '1', '2', '3', '4', '5']) {
+          const option = el('option', '', value || 'Unrated');
+          option.value = value;
+          select.append(option);
+        }
+        select.value = level ?? '';
+        select.addEventListener('change', () => {
+          if (!commit({ type: 'urgency', g: g.id, t: task.id, urgency: taskUrgency(Number(select.value)) },
+            select.dataset.focus, true, level)) select.value = level ?? '';
+        });
+        row.append(select);
+      } else {
+        const description = level === null ? 'Urgency unrated' : 'Urgency ' + level + ' of 5';
+        const badge = el('span', 'urgency-badge', level ?? '–');
+        badge.title = description;
+        badge.setAttribute('role', 'img');
+        badge.setAttribute('aria-label', description);
+        row.append(badge);
+      }
+      if (mode === 'reorder' && visible.length > 1) {
         const grip = el('span', 'task-grip', '⠿');
         grip.title = 'Drag task';
         grip.setAttribute('aria-hidden', 'true');
         grip.addEventListener('pointerdown', event => {
-          if (event.button !== 0 || taskDrag || drag || panDrag || !initialized || creating) return;
+          if (event.button !== 0 || taskDrag || drag || panDrag || cardResize || !initialized || creating) return;
           event.preventDefault();
           if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
           taskDrag = { pid: event.pointerId, group: g, visible, from: index, list: tasks,
@@ -315,7 +385,8 @@ function render(focus) {
         });
         row.append(grip);
       }
-      for (const [direction, offset, symbol] of [['up', -1, '↑'], ['down', 1, '↓']]) {
+      const moves = mode === 'reorder' ? [['up', -1, '↑'], ['down', 1, '↓']] : [];
+      for (const [direction, offset, symbol] of moves) {
         const to = index + offset;
         const available = to >= 0 && to < visible.length;
         const key = value => 'task-' + value + '-' + task.id;
@@ -355,6 +426,7 @@ function render(focus) {
       }, 'add-' + g.id);
     });
     card.append(form);
+    meta.append(resize);
     list.append(card);
   }
   drawLinks();
@@ -431,7 +503,7 @@ function zoom(f, cx, cy) {
   transform();
 }
 function startDrag(e, g, card) {
-  if (e.button !== 0 || drag || taskDrag || !initialized || creating) return;
+  if (e.button !== 0 || drag || taskDrag || cardResize || !initialized || creating) return;
   e.preventDefault();
   e.stopPropagation();
   if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
@@ -452,7 +524,7 @@ function startDrag(e, g, card) {
 }
 const vp = $('viewport');
 vp.addEventListener('pointerdown', e => {
-  if (e.button !== 0 || taskDrag || e.target.closest('.group,.hub,.tools,.blocking,.toast')) return;
+  if (e.button !== 0 || taskDrag || cardResize || e.target.closest('.group,.hub,.tools,.blocking,.toast')) return;
   e.preventDefault();
   panDrag = {
     pid: e.pointerId,
@@ -464,8 +536,16 @@ vp.addEventListener('pointerdown', e => {
   vp.setPointerCapture(e.pointerId);
   vp.classList.add('panning');
 });
+function pointerWidth(event, resize) {
+  return cardWidth(resize.width + (event.clientX - resize.x) / resize.scale);
+}
 vp.addEventListener('pointermove', e => {
-  if (taskDrag && e.pointerId === taskDrag.pid) {
+  if (cardResize && e.pointerId === cardResize.pid) {
+    const width = pointerWidth(e, cardResize);
+    cardResize.card.style.width = width + 'px';
+    cardResize.resize.setAttribute('aria-valuenow', width);
+    drawLinks();
+  } else if (taskDrag && e.pointerId === taskDrag.pid) {
     markTaskDrop(e);
   } else if (drag && e.pointerId === drag.pid) {
     const x = drag.x + (e.clientX - drag.startX) / scale,
@@ -482,6 +562,13 @@ vp.addEventListener('pointermove', e => {
   }
 });
 function endPointer(e) {
+  if (cardResize && e.pointerId === cardResize.pid) {
+    const d = cardResize;
+    cardResize = null;
+    if (e.type === 'pointerup' && resizeGroup(d.group, pointerWidth(e, d), d.resize.dataset.focus)) return;
+    render(d.resize.dataset.focus);
+    return;
+  }
   if (taskDrag && e.pointerId === taskDrag.pid) {
     const d = taskDrag;
     taskDrag = null;
@@ -528,7 +615,7 @@ function newPosition() {
   const spots = [[-515, -325], [213, -325], [-515, 103], [213, 103], [-151, -390], [-151, 250], [-850, -325], [548, -325], [-850, 103], [548, 103]];
   for (let i = 0; i < 150; i++) {
     const [x, y] = spots[i] || [(-2 + (i - 10) % 5) * 335, -790 - Math.floor((i - 10) / 5) * 320];
-    if (!board.groups.some(g => Math.abs(g.x - x) < 310 && Math.abs(g.y - y) < 230)) return {
+    if (!board.groups.some(g => x < g.x + cardWidth(g.width) + 8 && g.x < x + defaultCardWidth + 8 && Math.abs(g.y - y) < 230)) return {
       x,
       y
     };

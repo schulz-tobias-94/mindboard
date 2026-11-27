@@ -1,4 +1,10 @@
 const clone = x => structuredClone(x);
+const defaultCardWidth = 302;
+const minCardWidth = 260;
+const maxCardWidth = 760;
+const cardWidth = value => Number.isFinite(value)
+  ? Math.max(minCardWidth, Math.min(maxCardWidth, Math.round(value))) : defaultCardWidth;
+const taskUrgency = value => Number.isInteger(value) && value >= 1 && value <= 5 ? value : null;
 const maxBoardBytes = 1000000;
 const fitsBoard = board => new TextEncoder().encode(JSON.stringify(board)).length <= maxBoardBytes;
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -66,8 +72,10 @@ function normalize(x) {
       tasks: (Array.isArray(g.tasks) ? g.tasks : []).filter(t => t && typeof t === 'object').slice(0, 300).map(t => ({
         id: unique(t.id),
         text: string(t.text, 300) || 'New task',
-        done: t.done === true
-      }))
+        done: t.done === true,
+        ...(taskUrgency(t.urgency) !== null ? { urgency: t.urgency } : {})
+      })),
+      ...(cardWidth(g.width) !== defaultCardWidth ? { width: cardWidth(g.width) } : {})
     }))
   };
 }
@@ -80,10 +88,12 @@ function readChange(board, change) {
   if (change.type === 'removeTask' && !group) return null;
   if (!group) return undefined;
   if (change.type === 'groupTitle') return group.title;
+  if (change.type === 'groupWidth') return cardWidth(group.width);
   if (change.type === 'move') return [group.x, group.y];
   if (change.type === 'taskOrder') return group.tasks.map(task => task.id).filter(id => change.order.includes(id));
   const task = group.tasks.find(task => task.id === (change.task?.id ?? change.t));
   if (change.type === 'addTask' || change.type === 'removeTask') return task ?? null;
+  if (change.type === 'urgency') return task ? taskUrgency(task.urgency) : undefined;
   return change.type === 'done' ? task?.done : task?.text;
 }
 
@@ -91,6 +101,8 @@ function intendedValue(change) {
   switch (change.type) {
     case 'replace': return change.board;
     case 'taskOrder': return change.order;
+    case 'groupWidth': return change.width;
+    case 'urgency': return change.urgency;
     case 'move': return [change.x, change.y];
     case 'addGroup': return change.group;
     case 'addTask': return change.task;
@@ -156,6 +168,12 @@ function apply(b, o) {
     case 'groupTitle':
       g.title = o.text;
       break;
+    case 'groupWidth': {
+      const width = cardWidth(o.width);
+      if (width === defaultCardWidth) delete g.width;
+      else g.width = width;
+      break;
+    }
     case 'move':
       g.x = o.x;
       g.y = o.y;
@@ -180,6 +198,15 @@ function apply(b, o) {
         if (t) t.text = o.text;
         break;
       }
+    case 'urgency': {
+      const task = g.tasks.find(task => task.id === o.t);
+      if (task) {
+        const level = taskUrgency(o.urgency);
+        if (level === null) delete task.urgency;
+        else task.urgency = level;
+      }
+      break;
+    }
     case 'done':
       {
         const t = g.tasks.find(t => t.id === o.t);
