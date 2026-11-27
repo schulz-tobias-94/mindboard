@@ -159,6 +159,7 @@ const hiddenGroups = new Set(Array.isArray(savedHiddenGroups) ? savedHiddenGroup
 let taskDrag = null;
 let cardResize = null;
 const groupModes = new Map();
+const expandedTasks = new Set();
 
 function resizeGroup(group, width, focus) {
   const before = cardWidth(group.width);
@@ -201,6 +202,64 @@ function markTaskDrop(event) {
   });
 }
 
+function renderSubtasks(group, task, completionFocus) {
+  const panel = el('div', 'subtasks');
+  panel.id = 'subtasks-' + task.id;
+  const subtasks = task.subtasks ?? [];
+  const addFocus = 'subtask-add-' + task.id;
+  for (const [index, child] of subtasks.entries()) {
+    const row = el('div', 'task subtask' + (child.done ? ' done' : ''));
+    const check = el('input');
+    check.type = 'checkbox';
+    check.checked = child.done;
+    check.dataset.focus = 'subtask-check-' + child.id;
+    check.setAttribute('aria-label', 'Complete subtask ' + child.text);
+    check.addEventListener('change', () => {
+      const completesParent = check.checked && subtasks.every(other => other === child || other.done);
+      if (!commit({ type: 'subtaskDone', g: group.id, t: task.id, s: child.id, done: check.checked },
+        completesParent ? completionFocus : check.dataset.focus, true, child.done)) check.checked = child.done;
+    });
+    const remove = button('×', 'Delete subtask ' + child.text, () => {
+      const nearby = subtasks[index + 1] ?? subtasks[index - 1];
+      const completesParent = subtasks.length > 1 && subtasks.every(other => other === child || other.done);
+      commit({ type: 'removeSubtask', g: group.id, t: task.id, s: child.id },
+        (completesParent && completionFocus) || (nearby ? 'subtask-check-' + nearby.id : addFocus),
+        true, child);
+    });
+    const text = editor(child.text, 'Subtask text', 300, (text, before) => {
+      if (!commit({ type: 'subtaskText', g: group.id, t: task.id, s: child.id, text }, null, false, before)) return false;
+      child.text = text;
+      check.setAttribute('aria-label', 'Complete subtask ' + text);
+      remove.title = 'Delete subtask ' + text;
+      remove.setAttribute('aria-label', remove.title);
+      return true;
+    });
+    text.dataset.focus = 'subtask-text-' + child.id;
+    row.append(check, text, remove);
+    panel.append(row);
+  }
+  const form = el('form', 'add-task');
+  const input = el('input');
+  input.type = 'text';
+  input.maxLength = 300;
+  input.placeholder = 'Add subtask…';
+  input.setAttribute('aria-label', 'New subtask for ' + task.text);
+  input.dataset.focus = addFocus;
+  input.dataset.draft = 'true';
+  const add = el('button', '', '＋ Add');
+  add.type = 'submit';
+  form.append(input, add);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    if (subtasks.length >= 300) return notify('This task has reached the 300-subtask limit.');
+    commit({ type: 'addSubtask', g: group.id, t: task.id, subtask: makeTask(text) }, addFocus);
+  });
+  panel.append(form);
+  return panel;
+}
+
 function render(focus) {
   const active = document.activeElement;
   const focused = focus || active?.dataset?.focus;
@@ -230,7 +289,7 @@ function render(focus) {
         text
       }, null, false, before)) return false;
       g.title = text;
-      card.querySelector('.add-task input')?.setAttribute('aria-label', 'New sub-task in ' + text);
+      card.querySelector('.add-task input')?.setAttribute('aria-label', 'New task in ' + text);
       const del = head.querySelector('button');
       if (del) {
         del.title = 'Delete group ' + text;
@@ -311,15 +370,23 @@ function render(focus) {
     if (!visible.length) tasks.append(el('div', 'empty',
       g.tasks.length ? 'All tasks are completed and hidden.' : 'No tasks yet. Add one below.'));
     for (const [index, task] of visible.entries()) {
+      const entry = el('div', 'task-entry');
+      const subtasks = task.subtasks ?? [];
+      const expanded = expandedTasks.has(task.id);
+      const nearby = visible[index + 1] ?? visible[index - 1];
+      const completionFocus = hidden ? nearby ? 'subtasks-' + nearby.id : toggle.dataset.focus : null;
       const row = el('div', 'task' + (task.done ? ' done' : '')),
         check = el('input');
       check.type = 'checkbox';
       check.checked = task.done;
+      check.disabled = subtasks.length > 0;
+      check.indeterminate = check.disabled && !task.done && subtasks.some(child => child.done);
+      if (check.disabled) check.title = 'Completion follows the subtask checklist';
       check.setAttribute('aria-label', 'Complete ' + task.text);
       check.dataset.focus = 'check-' + task.id;
       check.addEventListener('change', () => {
-        const nearby = visible[index + 1] ?? visible[index - 1];
-        const focus = hidden && check.checked ? nearby ? 'check-' + nearby.id : toggle.dataset.focus : null;
+        if (check.disabled) return;
+        const focus = check.checked ? completionFocus : null;
         if (!commit({ type: 'done', g: g.id, t: task.id, done: check.checked }, focus, true, task.done)) {
           check.checked = task.done;
         }
@@ -379,8 +446,8 @@ function render(focus) {
           event.preventDefault();
           if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
           taskDrag = { pid: event.pointerId, group: g, visible, from: index, list: tasks,
-            rows: [...tasks.children].filter(child => child !== row), row };
-          row.classList.add('task-dragging');
+            rows: [...tasks.children].filter(child => child !== entry), row: entry };
+          entry.classList.add('task-dragging');
           vp.setPointerCapture(event.pointerId);
         });
         row.append(grip);
@@ -400,14 +467,29 @@ function render(focus) {
         move.disabled = !available;
         row.append(move);
       }
-      tasks.append(row);
+      const checked = subtasks.filter(child => child.done).length;
+      const disclosure = button(
+        (expanded ? '▾' : '▸') + (subtasks.length ? ' ' + checked + '/' + subtasks.length : ''),
+        (expanded ? 'Hide' : 'Show') + ' subtasks for ' + task.text +
+          (subtasks.length ? ' (' + checked + ' of ' + subtasks.length + ' complete)' : ''), () => {
+          if (expanded) expandedTasks.delete(task.id);
+          else expandedTasks.add(task.id);
+          render(disclosure.dataset.focus);
+        }, 'iconbtn task-disclosure');
+      disclosure.dataset.focus = 'subtasks-' + task.id;
+      disclosure.setAttribute('aria-expanded', expanded);
+      if (expanded) disclosure.setAttribute('aria-controls', 'subtasks-' + task.id);
+      row.append(disclosure);
+      entry.append(row);
+      if (expanded) entry.append(renderSubtasks(g, task, completionFocus));
+      tasks.append(entry);
     }
     card.append(tasks);
     const form = el('form', 'add-task'),
       inp = el('input');
     inp.type = 'text';
-    inp.placeholder = 'Add sub-task…';
-    inp.setAttribute('aria-label', 'New sub-task in ' + g.title);
+    inp.placeholder = 'Add task…';
+    inp.setAttribute('aria-label', 'New task in ' + g.title);
     inp.maxLength = 300;
     inp.dataset.focus = 'add-' + g.id;
     inp.dataset.draft = 'true';

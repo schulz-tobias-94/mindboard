@@ -159,7 +159,7 @@ test('local canvas edits, progress, connections, zoom, storage and JSON round-tr
   form.querySelector('input').value = 'Read notes';
   form.fire('submit');
   card = ids.groups.children.at(-1);
-  const task = card.children[3].children[0];
+  const task = card.children[3].children[0].children[0];
   const text = task.children[1];
   text.value = 'Read the notes';
   text.fire('change');
@@ -187,7 +187,7 @@ test('local canvas edits, progress, connections, zoom, storage and JSON round-tr
   const backup = local.download();
   assert.deepEqual(JSON.parse(await backup.text()), saved);
   card = ids.groups.children.at(-1);
-  card.children[3].children[0].children[2].click();
+  card.children[3].children[0].children[0].children[2].click();
   assert.equal(local.snapshot().groups.at(-1).tasks.length, 0);
   ids.groups.children.at(-1).children[1].querySelector('button').click();
   assert.equal(ids.groups.children.length, 4);
@@ -353,12 +353,12 @@ test('task buttons and pointer drops reorder tasks while group filters stay loca
   const names = () => local.snapshot().groups[0].tasks.map(task => task.text);
   const controls = () => first().children[2].children[2].children;
   const filter = () => controls()[0];
-  assert.equal(rows()[0].children.length, 4);
+  assert.equal(rows()[0].children[0].children.length, 5);
   controls()[1].click();
   filter().click();
   assert.equal(rows().length, 2);
   assert.equal(local.ids.groups.children[1].children[3].children.length, 3);
-  rows()[0].children.at(-1).click();
+  rows()[0].children[0].children.at(-2).click();
   assert.deepEqual(names(), ['Define goals', 'Set deadlines', 'Create concept']);
   const reloaded = app({ storage: local.storage });
   assert.equal(reloaded.ids.groups.children[0].children[3].children.length, 2);
@@ -368,7 +368,7 @@ test('task buttons and pointer drops reorder tasks while group filters stay loca
   rows().forEach((row, i) => {
     row.getBoundingClientRect = () => ({top: i * 30, height: 30});
   });
-  const grip = rows()[2].children[4];
+  const grip = rows()[2].children[0].children[4];
   grip.fire('pointerdown', { button: 0, pointerId: 1 });
   local.ids.viewport.fire('pointerup', { pointerId: 1, clientX: 300, clientY: 10 });
   assert.equal(names()[2], 'Create concept');
@@ -406,13 +406,13 @@ test('urgency and adjustable width persist, with per-group editing controls', as
   const local = app();
   const group = () => local.ids.groups.children[0];
   const controls = () => group().children[2].children[2].children;
-  const row = () => group().children[3].children[0];
+  const row = () => group().children[3].children[0].children[0];
   assert.equal(row().children[3].textContent, '–');
   controls()[1].click();
   assert.equal(row().children[4].className, 'task-grip');
   controls()[2].click();
-  assert.equal(row().children.length, 4);
-  assert.equal(local.ids.groups.children[1].children[3].children[0].children[3].tag, 'span');
+  assert.equal(row().children.length, 5);
+  assert.equal(local.ids.groups.children[1].children[3].children[0].children[0].children[3].tag, 'span');
   row().children[3].value = '5';
   row().children[3].fire('change');
   controls()[2].click();
@@ -458,4 +458,84 @@ test('shared width and urgency merge and competing urgency prompts for review', 
   first.commit({ type: 'urgency', g: 'group', t: 'task', urgency: 2 });
   await first.idle();
   assert.match(first.ids.blockMessage.textContent, /Task urgency changed/);
+});
+
+test('subtask checklists are local to the view and drive parent completion', async () => {
+  const local = app();
+  const group = () => local.ids.groups.children[0];
+  const entry = () => group().children[3].children[0];
+  const parent = () => local.snapshot().groups[0].tasks[0];
+  const checklist = () => entry().children[1];
+  assert.equal(parent().done, true);
+  assert.equal(entry().children.length, 1);
+  entry().children[0].children.at(-1).click();
+  assert.equal(group().children[3].children[1].children.length, 1);
+  for (const title of ['Outline', 'Review']) {
+    const form = checklist().children.at(-1);
+    form.children[0].value = title;
+    form.fire('submit');
+  }
+  assert.equal(parent().done, false);
+  assert.equal(entry().children[0].children[0].disabled, true);
+  const rename = checklist().children[0].children[1];
+  rename.value = 'Draft outline';
+  rename.fire('change');
+  for (const index of [0, 1]) {
+    const check = checklist().children[index].children[0];
+    check.checked = true;
+    check.fire('change');
+    assert.equal(parent().done, index === 1);
+  }
+  const hide = () => group().children[2].children[2].children[0];
+  hide().click();
+  assert.equal(group().children[3].children.length, 2);
+  hide().click();
+  const check = checklist().children[0].children[0];
+  check.checked = false;
+  check.fire('change');
+  assert.equal(parent().done, false);
+  local.ids.export.click();
+  local.ids.file.files = [local.download()];
+  await local.ids.file.onchange();
+  const reopened = app({ storage: local.storage });
+  assert.equal(reopened.ids.groups.children[0].children[3].children[0].children.length, 1);
+  assert.equal(reopened.snapshot().groups[0].tasks[0].subtasks[0].text, 'Draft outline');
+  checklist().children[1].children[2].click();
+  checklist().children[0].children[2].click();
+  assert.equal(parent().subtasks, undefined);
+  assert.equal(parent().done, false);
+  assert.equal(entry().children[0].children[0].disabled, false);
+});
+
+test('shared subtask checks merge and concurrent deletion protects a changed subtask', async () => {
+  const { fetch, boards } = database();
+  boards.get(key).board.groups[0].tasks[0].subtasks = [
+    { id: 's1', text: 'One', done: false }, { id: 's2', text: 'Two', done: false }
+  ];
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  const commit = (client, type, s, value) => client.commit({ type, g: 'group', t: 'task', s, ...value });
+  await first.idle();
+  commit(first, 'subtaskDone', 's1', { done: true });
+  await first.idle();
+  commit(second, 'subtaskDone', 's2', { done: true });
+  await second.idle();
+  assert.equal(boards.get(key).board.groups[0].tasks[0].done, true);
+  commit(first, 'removeSubtask', 's2');
+  await first.idle();
+  assert.match(first.ids.blockMessage.textContent, /Subtask deletion changed/);
+  assert.equal(boards.get(key).board.groups[0].tasks[0].subtasks.length, 2);
+});
+
+test('a queued manual check cannot complete a parent after a subtask is added', async () => {
+  const { fetch, boards } = database();
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  await first.idle();
+  first.commit({ type: 'addSubtask', g: 'group', t: 'task', subtask: { id: 'new-sub', text: 'Verify', done: false } });
+  await first.idle();
+  second.commit({ type: 'done', g: 'group', t: 'task', done: true });
+  await second.idle();
+  assert.match(second.ids.blockMessage.textContent, /can no longer be applied/);
+  assert.equal(boards.get(key).board.groups[0].tasks[0].done, false);
 });

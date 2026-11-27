@@ -99,6 +99,7 @@ function showConflict(review) {
   const { change } = review.entry;
   const name = {
     title: 'Project title', groupTitle: 'Group title', taskText: 'Task text', taskOrder: 'Task order', done: 'Task completion',
+    addSubtask: 'New subtask', removeSubtask: 'Subtask deletion', subtaskDone: 'Subtask completion', subtaskText: 'Subtask text',
     groupWidth: 'Group width', urgency: 'Task urgency', move: 'Group position', removeGroup: 'Group deletion', removeTask: 'Task deletion',
     addGroup: 'New group', addTask: 'New task', replace: 'Board import'
   }[change.type];
@@ -235,6 +236,7 @@ async function share() {
       room = created.key;
       hiddenGroups.clear();
       groupModes.clear();
+      expandedTasks.clear();
       safeRender();
       base = board;
       rev = created.rev;

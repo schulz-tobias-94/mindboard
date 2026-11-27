@@ -7,7 +7,11 @@ const cardWidth = value => Number.isFinite(value)
 const taskUrgency = value => Number.isInteger(value) && value >= 1 && value <= 5 ? value : null;
 const maxBoardBytes = 1000000;
 const fitsBoard = board => new TextEncoder().encode(JSON.stringify(board)).length <= maxBoardBytes;
-const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const orderedJSON = value => JSON.stringify(value, (_, item) =>
+  item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item);
+const sameValue = (a, b) => orderedJSON(a) === orderedJSON(b);
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
 const roomId = () => id() + id(),
   colors = ['#8271bd', '#497fb6', '#be9147', '#41947d', '#b76f91', '#648898', '#8b8f49'];
@@ -69,12 +73,19 @@ function normalize(x) {
       color: Number.isInteger(g.color) ? (g.color % colors.length + colors.length) % colors.length : i % colors.length,
       x: Number.isFinite(g.x) ? Math.max(-12000, Math.min(12000, g.x)) : 0,
       y: Number.isFinite(g.y) ? Math.max(-12000, Math.min(12000, g.y)) : 0,
-      tasks: (Array.isArray(g.tasks) ? g.tasks : []).filter(t => t && typeof t === 'object').slice(0, 300).map(t => ({
-        id: unique(t.id),
-        text: string(t.text, 300) || 'New task',
-        done: t.done === true,
-        ...(taskUrgency(t.urgency) !== null ? { urgency: t.urgency } : {})
-      })),
+      tasks: (Array.isArray(g.tasks) ? g.tasks : []).filter(t => t && typeof t === 'object').slice(0, 300).map(t => {
+        const taskId = unique(t.id);
+        const subtasks = (Array.isArray(t.subtasks) ? t.subtasks : [])
+          .filter(child => child && typeof child === 'object').slice(0, 300)
+          .map(child => ({ id: unique(child.id), text: string(child.text, 300) || 'New subtask', done: child.done === true }));
+        return {
+          id: taskId,
+          text: string(t.text, 300) || 'New task',
+          done: subtasks.length ? subtasks.every(child => child.done) : t.done === true,
+          ...(taskUrgency(t.urgency) !== null ? { urgency: t.urgency } : {}),
+          ...(subtasks.length ? { subtasks } : {})
+        };
+      }),
       ...(cardWidth(g.width) !== defaultCardWidth ? { width: cardWidth(g.width) } : {})
     }))
   };
@@ -85,6 +96,7 @@ function readChange(board, change) {
   if (change.type === 'title') return board.title;
   const group = board.groups.find(group => group.id === (change.group?.id ?? change.g));
   if (change.type === 'addGroup' || change.type === 'removeGroup') return group ?? null;
+  if (change.type === 'removeSubtask' && !group) return null;
   if (change.type === 'removeTask' && !group) return null;
   if (!group) return undefined;
   if (change.type === 'groupTitle') return group.title;
@@ -94,7 +106,12 @@ function readChange(board, change) {
   const task = group.tasks.find(task => task.id === (change.task?.id ?? change.t));
   if (change.type === 'addTask' || change.type === 'removeTask') return task ?? null;
   if (change.type === 'urgency') return task ? taskUrgency(task.urgency) : undefined;
-  return change.type === 'done' ? task?.done : task?.text;
+  if (change.type === 'done') return task?.subtasks?.length ? undefined : task?.done;
+  if (change.type === 'taskText') return task?.text;
+  const child = task?.subtasks?.find(child => child.id === (change.subtask?.id ?? change.s));
+  if (change.type === 'removeSubtask') return child ?? null;
+  if (change.type === 'addSubtask') return task ? child ?? null : undefined;
+  return change.type === 'subtaskDone' ? child?.done : child?.text;
 }
 
 function intendedValue(change) {
@@ -106,6 +123,9 @@ function intendedValue(change) {
     case 'move': return [change.x, change.y];
     case 'addGroup': return change.group;
     case 'addTask': return change.task;
+    case 'addSubtask': return change.subtask;
+    case 'removeSubtask': return null;
+    case 'subtaskDone': return change.done;
     case 'removeGroup':
     case 'removeTask': return null;
     case 'done': return change.done;
@@ -117,6 +137,10 @@ function canApply(board, change, current) {
   if (current === undefined) return false;
   if (change.type === 'taskOrder') return current.length === change.order.length;
   if (change.type === 'addGroup') return current === null && board.groups.length < 150;
+  if (change.type === 'addSubtask') {
+    const task = board.groups.find(group => group.id === change.g)?.tasks.find(task => task.id === change.t);
+    return current === null && (task?.subtasks?.length ?? 0) < 300;
+  }
   if (change.type === 'addTask') {
     const group = board.groups.find(group => group.id === change.g);
     return current === null && group.tasks.length < 300;
@@ -207,10 +231,30 @@ function apply(b, o) {
       }
       break;
     }
+    case 'addSubtask':
+    case 'removeSubtask':
+    case 'subtaskDone':
+    case 'subtaskText': {
+      const task = g.tasks.find(task => task.id === o.t);
+      if (!task) break;
+      const subtasks = task.subtasks ?? [];
+      const child = subtasks.find(child => child.id === (o.subtask?.id ?? o.s));
+      if (o.type === 'addSubtask' && !child && subtasks.length < 300) subtasks.push(clone(o.subtask));
+      if (o.type === 'removeSubtask' && child) subtasks.splice(subtasks.indexOf(child), 1);
+      if (o.type === 'subtaskDone' && child) child.done = o.done;
+      if (o.type === 'subtaskText' && child) child.text = o.text;
+      if (subtasks.length) {
+        task.subtasks = subtasks;
+        task.done = subtasks.every(child => child.done);
+      } else {
+        delete task.subtasks;
+      }
+      break;
+    }
     case 'done':
       {
         const t = g.tasks.find(t => t.id === o.t);
-        if (t) t.done = o.done;
+        if (t && !t.subtasks?.length) t.done = o.done;
         break;
       }
   }

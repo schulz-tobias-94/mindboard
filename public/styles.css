@@ -577,11 +577,11 @@ button:disabled {
   opacity: .45;
 }
 
-.task.drop-before {
+.task-entry.drop-before {
   box-shadow: inset 0 2px var(--accent);
 }
 
-.task.drop-after {
+.task-entry.drop-after {
   box-shadow: inset 0 -2px var(--accent);
 }
 
@@ -633,4 +633,18 @@ button:disabled {
 .card-resize:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+.subtasks {
+  margin: 0 0 6px 14px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.task .task-disclosure {
+  flex: none;
+  white-space: nowrap;
+  opacity: 1;
+  font-size: 11px;
+  padding: 4px;
 }
