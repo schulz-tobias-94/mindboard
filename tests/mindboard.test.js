@@ -1,0 +1,262 @@
+const assert = require('node:assert/strict');
+const { webcrypto } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const scripts = ['board', 'app', 'cloud'].map(name => readFileSync('public/' + name + '.js', 'utf8'));
+const markup = readFileSync('public/index.html', 'utf8');
+const key = 'a'.repeat(64);
+const newBoard = () => ({
+  title: 'Project',
+  groups: [{
+    id: 'group', title: 'Planning', color: 0, x: 200, y: 100,
+    tasks: [{ id: 'task', text: 'Plan', done: false }]
+  }]
+});
+
+function database() {
+  const boards = new Map([[key, { rev: 0, board: newBoard() }]]);
+  async function fetch(url, request) {
+    const args = JSON.parse(request.body);
+    const row = boards.get(args.p_key);
+    let response;
+    if (url.endsWith('mindboard_read')) {
+      response = row?.rev === args.p_known ? { rev: row.rev } : row ?? null;
+    } else {
+      const ok = (row?.rev ?? -1) === args.p_expected;
+      if (ok) boards.set(args.p_key, { rev: (row?.rev ?? -1) + 1, board: args.p_board });
+      response = { ok, rev: ok ? boards.get(args.p_key).rev : null };
+    }
+    return { ok: true, json: async () => structuredClone(response) };
+  }
+  return { boards, fetch };
+}
+
+function app({ room = '', storage = {}, fetch, configured = Boolean(fetch) } = {}) {
+  const ids = {};
+  const timers = [];
+  let download;
+  let clipboard;
+  const document = {
+    createElement: tag => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag),
+    getElementById: id => ids[id],
+    addEventListener() {}
+  };
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.dataset = {};
+      this.style = { setProperty() {} };
+      this.listeners = {};
+      this.attributes = {};
+      this.offsetWidth = 302;
+      this.offsetHeight = 180;
+      this.clientWidth = 1200;
+      this.clientHeight = 850;
+      this.value = '';
+      this.hidden = false;
+      this.classList = {
+        toggle: (name, force) => force ? this.classList.add(name) : this.classList.remove(name),
+        add: name => { if (!this.className?.split(' ').includes(name)) this.className = (this.className || '') + ' ' + name; },
+        remove: name => { this.className = this.className?.split(' ').filter(item => item !== name).join(' '); }
+      };
+    }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren() { this.children = []; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    addEventListener(type, callback) { this.listeners[type] = callback; }
+    fire(type, extra = {}) {
+      return this.listeners[type]?.({
+        type, target: this, preventDefault() {}, stopPropagation() {}, ...extra
+      });
+    }
+    click() { return this.onclick?.() ?? this.fire('click'); }
+    focus() { document.activeElement = this; }
+    blur() { document.activeElement = new Element('body'); }
+    matches(selector) {
+      if (selector === '[data-focus]') return Boolean(this.dataset.focus);
+      if (selector === 'input[type=text]') return this.tag === 'input' && this.type === 'text';
+      return this.tag === selector;
+    }
+    closest() { return null; }
+    querySelectorAll(selector) {
+      return this.children.flatMap(node => [
+        ...(selector === '.add-task input' ? node.className === 'add-task' ? node.querySelectorAll('input') : [] :
+          node.matches(selector) ? [node] : []),
+        ...node.querySelectorAll(selector)
+      ]);
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+    setSelectionRange() {}
+    setPointerCapture() {}
+    getBoundingClientRect() { return { left: 0, top: 0 }; }
+    select() {}
+  }
+  for (const [, tag, id] of markup.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"/g)) ids[id] = new Element(tag);
+  document.activeElement = new Element('body');
+  const location = { hash: room ? '#board=' + room : '', protocol: 'https:', href: 'https://example.test/mindboard/' };
+  const localStorage = Object.create({
+    getItem: name => storage[name] ?? null,
+    setItem(name, value) { storage[name] = value; this[name] = value; },
+    removeItem(name) { delete storage[name]; delete this[name]; }
+  });
+  Object.assign(localStorage, storage);
+  const context = vm.createContext({
+    document, location, localStorage, URLSearchParams, HTMLInputElement: Element,
+    structuredClone, TextEncoder, Blob, AbortSignal, crypto: webcrypto, atob,
+    URL: { createObjectURL: blob => { download = blob; return 'blob:export'; }, revokeObjectURL() {} },
+    navigator: { clipboard: { async writeText(url) { clipboard = url; } } },
+    window: { addEventListener() {} },
+    confirm: () => true,
+    setTimeout() {}, clearTimeout() {}, setInterval: callback => timers.push(callback),
+    fetch,
+    CLOUD: configured ? { url: 'https://db.example.test', key: 'sb_publishable_test' } : { url: '', key: '' }
+  });
+  for (const script of scripts) vm.runInContext(script, context);
+  return {
+    ids, storage, context, location,
+    snapshot: () => JSON.parse(vm.runInContext('JSON.stringify(board)', context)),
+    commit: change => vm.runInContext('commit(' + JSON.stringify(change) + ')', context),
+    idle: () => new Promise(resolve => setImmediate(resolve)),
+    poll: async () => { timers[0](); await new Promise(resolve => setImmediate(resolve)); },
+    download: () => download,
+    clipboard: () => clipboard
+  };
+}
+
+test('local canvas edits, progress, connections, zoom, storage and JSON round-trip', async () => {
+  const local = app();
+  const { ids } = local;
+  assert.equal(ids.groups.children.length, 4);
+  assert.equal(ids.links.children.length, 4);
+  assert.equal(ids.totalPercent.textContent, '25%');
+  ids.addGroup.click();
+  let card = ids.groups.children.at(-1);
+  const heading = card.children[1];
+  const title = heading.querySelector('input');
+  title.value = 'Review';
+  title.fire('change');
+  const form = card.children.at(-1);
+  form.querySelector('input').value = 'Read notes';
+  form.fire('submit');
+  card = ids.groups.children.at(-1);
+  const task = card.children[3].children[0];
+  const text = task.children[1];
+  text.value = 'Read the notes';
+  text.fire('change');
+  task.children[0].checked = true;
+  task.children[0].fire('change');
+  card = ids.groups.children.at(-1);
+  assert.match(card.className, /complete/);
+  assert.equal(ids.totalPercent.textContent, '31%');
+  const path = ids.links.children.at(-1).attributes.d;
+  card.children[1].fire('pointerdown', { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+  ids.viewport.fire('pointermove', { pointerId: 1, clientX: 60, clientY: 80 });
+  assert.notEqual(ids.links.children.at(-1).attributes.d, path);
+  ids.viewport.fire('pointerup', { pointerId: 1 });
+  const zoom = ids.zoom.textContent;
+  ids.plus.click();
+  assert.notEqual(ids.zoom.textContent, zoom);
+  const transform = ids.world.style.transform;
+  ids.viewport.fire('pointerdown', { button: 0, pointerId: 2, clientX: 1, clientY: 2 });
+  ids.viewport.fire('pointermove', { pointerId: 2, clientX: 40, clientY: 55 });
+  ids.viewport.fire('pointerup', { pointerId: 2 });
+  assert.notEqual(ids.world.style.transform, transform);
+  const saved = local.snapshot();
+  assert.deepEqual(app({ storage: local.storage }).snapshot(), saved);
+  ids.export.click();
+  const backup = local.download();
+  assert.deepEqual(JSON.parse(await backup.text()), saved);
+  card = ids.groups.children.at(-1);
+  card.children[3].children[0].children[2].click();
+  assert.equal(local.snapshot().groups.at(-1).tasks.length, 0);
+  ids.groups.children.at(-1).children[1].querySelector('button').click();
+  assert.equal(ids.groups.children.length, 4);
+  ids.file.files = [backup];
+  await ids.file.onchange();
+  assert.deepEqual(local.snapshot(), saved);
+});
+
+test('overlapping clients merge independent edits and review a conflicting title', async () => {
+  const { fetch, boards } = database();
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  await first.idle();
+  first.commit({ type: 'done', g: 'group', t: 'task', done: true });
+  second.commit({ type: 'move', g: 'group', x: 400, y: 500 });
+  await first.idle();
+  await second.poll();
+  await first.poll();
+  assert.deepEqual(first.snapshot(), second.snapshot());
+  assert.equal(first.snapshot().groups[0].x, 400);
+  assert.equal(first.snapshot().groups[0].tasks[0].done, true);
+
+  const staleEditor = second.ids.groups.children[0].children[1].querySelector('input');
+  staleEditor.focus();
+  first.commit({ type: 'groupTitle', g: 'group', text: 'Shared title' });
+  await first.idle();
+  await second.poll();
+  staleEditor.value = 'My title';
+  staleEditor.fire('change');
+  await second.idle();
+  assert.equal(second.ids.statusText.textContent, 'Edit needs review');
+  assert.match(second.ids.blockMessage.textContent, /Shared title.*My title/);
+  assert.equal(boards.get(key).board.groups[0].title, 'Shared title');
+  second.ids.keepMine.click();
+  await second.idle();
+  await first.poll();
+  assert.equal(first.snapshot().groups[0].title, 'My title');
+});
+
+test('shared edits survive reload offline and another board has independent data', async () => {
+  const { fetch, boards } = database();
+  let online = true;
+  const unreliable = (...args) => online ? fetch(...args) : Promise.reject(Error('offline'));
+  const first = app({ room: key, fetch: unreliable });
+  await first.idle();
+  online = false;
+  first.commit({ type: 'taskText', g: 'group', t: 'task', text: 'Offline edit' });
+  await first.idle();
+  const reopened = app({ room: key, storage: first.storage, fetch: unreliable });
+  await reopened.idle();
+  assert.equal(reopened.snapshot().groups[0].tasks[0].text, 'Offline edit');
+  online = true;
+  await reopened.poll();
+  assert.equal(boards.get(key).board.groups[0].tasks[0].text, 'Offline edit');
+  await first.poll();
+  assert.equal(first.ids.statusText.textContent, 'Shared · synced');
+
+  const local = app({ fetch });
+  local.commit({ type: 'title', text: 'Independent board' });
+  await local.ids.share.click();
+  assert.match(local.location.hash, /^board=[a-f0-9]{64}$/);
+  const other = app({ room: local.location.hash.slice(6), fetch });
+  await other.idle();
+  assert.equal(other.snapshot().title, 'Independent board');
+  assert.equal(boards.get(key).board.title, 'Project');
+});
+
+test('an import or deletion cannot silently discard another edit', async () => {
+  const { fetch, boards } = database();
+  const first = app({ room: key, fetch });
+  const second = app({ room: key, fetch });
+  await first.idle();
+  first.commit({ type: 'taskText', g: 'group', t: 'task', text: 'Saved task' });
+  await first.idle();
+  second.commit({ type: 'removeGroup', g: 'group' });
+  await second.idle();
+  assert.equal(second.ids.keepMine.hidden, false);
+  second.ids.keepShared.click();
+  await second.idle();
+  assert.equal(second.snapshot().groups[0].tasks[0].text, 'Saved task');
+
+  first.commit({ type: 'title', text: 'Saved title' });
+  await first.idle();
+  second.commit({ type: 'replace', board: { title: 'Import', groups: [] } });
+  await second.idle();
+  assert.equal(second.ids.statusText.textContent, 'Edit needs review');
+  assert.equal(boards.get(key).board.title, 'Saved title');
+});

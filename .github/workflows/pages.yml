@@ -1,0 +1,50 @@
+name: Deploy Mindboard to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test Mindboard
+        run: node tests/mindboard.test.js
+      - name: Configure Supabase public settings
+        env:
+          MINDBOARD_URL: ${{ vars.SUPABASE_URL }}
+          MINDBOARD_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          node <<'NODE'
+          const { writeFileSync } = require('node:fs');
+          const { MINDBOARD_URL: url = '', MINDBOARD_KEY: key = '' } = process.env;
+          if (url || key) {
+            const project = URL.canParse(url) ? new URL(url) : null;
+            if (project?.protocol !== 'https:' || project.username || project.password ||
+                project.search || project.hash || project.pathname !== '/' ||
+                !/^sb_publishable_[a-zA-Z0-9_-]+$/.test(key)) {
+              throw Error('Set both the Supabase HTTPS project URL and publishable key.');
+            }
+          }
+          writeFileSync('public/config.js', 'const CLOUD = ' + JSON.stringify({ url, key }) + ';\n');
+          NODE
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
+        id: deployment

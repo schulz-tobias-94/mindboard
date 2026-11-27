@@ -1,0 +1,9 @@
+/Mindboard-GitLab.zip
+/.mindboard-git/
+/.agents/
+/.aws/
+/.codex/
+.env
+.env.*
+node_modules/
+.DS_Store

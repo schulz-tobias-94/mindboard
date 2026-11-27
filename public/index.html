@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Mindboard — shared project canvas</title>
+<link rel="stylesheet" href="styles.css">
+<script defer src="config.js"></script>
+<script defer src="board.js"></script>
+<script defer src="app.js"></script>
+<script defer src="cloud.js"></script>
+</head>
+<body>
+<div class="shell">
+<header class="top">
+<div class="brand">
+<div class="logo"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 5h8M12 5v6M5 18v-4h14v4M12 11v7"/><circle cx="5" cy="20" r="2"/><circle cx="12" cy="20" r="2"/><circle cx="19" cy="20" r="2"/><rect x="8" y="1" width="8" height="4" rx="1.5"/></svg>
+</div>
+<div>
+<strong>Mindboard</strong>
+<div class="sub">Your shared project canvas</div>
+</div>
+</div>
+<div class="status" role="status">
+<span id="statusDot" class="dot">
+</span>
+<span id="statusText">Local preview</span>
+</div>
+<div class="actions">
+<button id="addGroup" class="primary">＋ Add group</button>
+<button id="share">Share board</button>
+<button id="export">Export</button>
+<button id="import">Import</button>
+<input type="file" id="file" class="file-input" accept="application/json,.json">
+</div>
+</header>
+<main class="viewport" id="viewport" aria-label="Project canvas">
+<div class="world" id="world"><svg class="links" id="links" width="40000" height="40000" viewBox="-20000 -20000 40000 40000" aria-hidden="true"></svg>
+<div class="hub" id="hub">
+<input id="projectName" type="text" aria-label="Project title" maxlength="100">
+<div class="hub-number" id="totalPercent">0%</div>
+<div class="sub" id="totalCount">
+</div>
+<div class="track">
+<div class="fill" id="totalFill">
+</div>
+</div>
+</div>
+<div id="groups">
+</div>
+</div>
+<div class="tools">
+<button id="minus" aria-label="Zoom out">−</button>
+<span class="zoom" id="zoom">100%</span>
+<button id="plus" aria-label="Zoom in">＋</button>
+<button id="fit">Fit board</button>
+</div>
+<div class="hint">Drag group headers · Drag empty canvas to pan · Scroll to zoom</div>
+<div class="toast" id="toast" role="status" hidden>
+</div>
+<div class="blocking" id="blocking" role="alert" hidden>
+<div>
+<strong id="blockTitle">Opening shared board…</strong>
+<p id="blockMessage">Connecting to the shared database.</p>
+<button id="retry" hidden>Retry connection</button>
+<button id="keepShared" hidden>Keep shared version</button>
+<button id="keepMine" hidden>Use my change</button>
+</div>
+</div>
+</main>
+</div>
+</body>
+</html>

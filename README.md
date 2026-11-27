@@ -1,0 +1,43 @@
+# Mindboard
+
+Mindboard is a browser-based project canvas. Add groups and tasks, check off work to update group and project progress, and drag group headers to move cards. Drag the background to pan, scroll or use the zoom buttons to zoom, and click **Fit board** to see the full canvas. Use **Export** to save a JSON backup and **Import** to restore it.
+
+## Develop locally
+
+Serve the static files with Python 3 and open [http://localhost:8000](http://localhost:8000).
+
+```sh
+python3 -m http.server 8000 --directory public
+```
+
+You can also open `public/index.html` directly for a quick preview. Use a consistent HTTP address for reliable local storage. Local boards use the current browser's storage and work with the default empty cloud configuration.
+
+Run the tests with Node.js 20 or later. The app and tests have no package dependencies.
+
+```sh
+node tests/mindboard.test.js
+```
+
+## Deploy to GitHub Pages
+
+1. Push the `main` branch to your `mindboard` repository. A public repository supports [GitHub Pages on GitHub Free](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+2. In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. In **Actions**, run **Deploy Mindboard to GitHub Pages** manually for the first deployment. Later pushes to `main` run it automatically.
+3. Open the URL reported by the workflow. The site publishes only `public/` and works in local mode until you configure Supabase.
+
+## Enable shared boards with Supabase
+
+1. Create or select a dedicated Supabase **Free** project with the [Data API](https://supabase.com/docs/guides/api) enabled. If you already used the archive's SQL, use the same project to keep its boards.
+2. Open the project's **SQL Editor**, paste [supabase/schema.sql](supabase/schema.sql), and run it. The script can be rerun and preserves existing rows.
+3. In your GitHub repository's **Settings → Secrets and variables → Actions → Variables**, set `SUPABASE_URL` to the project URL and `SUPABASE_PUBLISHABLE_KEY` to the project's `sb_publishable_…` key. Run the Pages workflow again. For local development you can set the same public values in `public/config.js` and serve the directory over HTTP. Use the project's publishable key and keep database passwords, secret keys, and service-role keys outside the site and repository. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+4. At the deployed URL, click **Share board** to create a shared copy of the local board. Open the link in two browsers or browser profiles and verify that task edits, completion, and card movement appear in both. Edit the same task text in both browsers before either refreshes to check the conflict prompt. Refresh both browsers to verify persistence.
+5. Open the site URL without the `#board=…` fragment to return to your local board. Edit it or import another board, then click **Share board** to create a separate shared board.
+
+Treat each shared URL as a private edit credential. Anyone with the full link can read and edit that board. The public key allows guests to create boards, and the database exposes no way for guests to list boards. Share links with your team directly. Access is link-based and includes no individual accounts or recovery if a URL is lost.
+
+## How it works
+
+- `public/index.html` and `public/styles.css` define the canvas. `public/app.js` handles interactions and browser storage. `public/board.js` normalizes board data and applies edits.
+- `public/cloud.js` polls while the tab is visible, at most once every 2.5 seconds when idle. Unchanged revisions return just the revision number. Each pending edit records the value the editor saw. Independent changes merge. If both clients change the same value, or a deletion or import would discard a newer edit, the editor chooses which change to keep. Writes use compare-and-swap on the database revision.
+- Browser storage keeps a local copy of the shared board and queues edits through disconnects and reloads when storage is available. Reconnect to sync pending changes. Export backups for portability.
+- `supabase/schema.sql` keeps board rows in a private schema with row-level security enabled and direct guest access revoked. The read and write functions require a random 256-bit board key for an existing board. The key lives in the URL fragment and is sent in the request body to Supabase.
+- Boards support 150 groups, 300 tasks per group, and 1 MB of board data. The [Supabase Free plan](https://supabase.com/pricing) is suitable for small teams within its storage, egress, and activity limits. Free projects may pause after inactivity.
