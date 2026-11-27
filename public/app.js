@@ -16,10 +16,18 @@ function write(key, val) {
     return false;
   }
 }
+function removeStored(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage can be blocked while a board is open.
+  }
+}
 let room = new URLSearchParams(location.hash.slice(1)).get('board');
 if (room && !/^[a-f0-9]{64}$/.test(room)) room = null;
 const localKey = 'mindboard.local.v1',
-  roomKey = () => `mindboard.room.${room}`;
+  roomPrefix = 'mindboard.room.',
+  roomKey = (key = room) => roomPrefix + key;
 let cache = room ? read(roomKey()) : read(localKey);
 let board;
 try {

@@ -482,6 +482,50 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.boards-dialog {
+  width: min(480px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  color: var(--ink);
+}
+
+.boards-dialog::backdrop {
+  background: #24364a55;
+}
+
+.boards-header, .boards-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.boards-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.boards-list {
+  padding: 0;
+  list-style: none;
+}
+
+.boards-row {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.boards-row strong {
+  overflow-wrap: anywhere;
+}
+
+.boards-row .actions {
+  width: auto;
+  flex-shrink: 0;
+}
+
 @media(max-width:650px) {
   .top {
     gap: 8px;

@@ -10,6 +10,7 @@
 <script defer src="board.js"></script>
 <script defer src="app.js"></script>
 <script defer src="cloud.js"></script>
+<script defer src="boards.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -30,6 +31,7 @@
 <div class="actions">
 <button id="addGroup" class="primary">＋ Add group</button>
 <button id="share">Share board</button>
+<button id="myBoards">My Boards</button>
 <button id="export">Export</button>
 <button id="import">Import</button>
 <input type="file" id="file" class="file-input" accept="application/json,.json">
@@ -70,5 +72,18 @@
 </div>
 </main>
 </div>
+<dialog class="boards-dialog" id="boardsDialog" aria-labelledby="boardsTitle">
+  <header class="boards-header">
+    <h2 id="boardsTitle">My Boards</h2>
+    <form method="dialog"><button id="closeBoards" type="submit" class="iconbtn" aria-label="Close My Boards">×</button></form>
+  </header>
+  <p class="sub">Shared boards opened or created in this browser.</p>
+  <ul id="boardsList" class="boards-list"></ul>
+  <p id="boardsMessage" class="sub" role="status"></p>
+  <footer class="actions">
+    <button id="newBoard" class="primary">New board</button>
+    <button id="localBoard">Open local board</button>
+  </footer>
+</dialog>
 </body>
 </html>

@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const scripts = ['board', 'app', 'cloud'].map(name => readFileSync('public/' + name + '.js', 'utf8'));
+const scripts = ['board', 'app', 'cloud', 'boards'].map(name => readFileSync('public/' + name + '.js', 'utf8'));
 const markup = readFileSync('public/index.html', 'utf8');
 const key = 'a'.repeat(64);
 const newBoard = () => ({
@@ -22,10 +22,18 @@ function database() {
     const row = boards.get(args.p_key);
     let response;
     if (url.endsWith('mindboard_read')) {
-      response = row?.rev === args.p_known ? { rev: row.rev } : row ?? null;
+      response = !row || row.deleted ? null :
+        row.rev === args.p_known ? { rev: row.rev } : { rev: row.rev, board: row.board };
+    } else if (url.endsWith('mindboard_create')) {
+      const ok = !row && /^[a-f0-9]{64}$/.test(args.p_owner) && args.p_owner !== args.p_key;
+      if (ok) boards.set(args.p_key, { rev: 0, board: args.p_board, owner: args.p_owner });
+      response = { ok, rev: ok ? 0 : null };
+    } else if (url.endsWith('mindboard_delete')) {
+      response = Boolean(row?.owner && row.owner === args.p_owner);
+      if (response) boards.set(args.p_key, { ...row, board: {}, deleted: true });
     } else {
-      const ok = (row?.rev ?? -1) === args.p_expected;
-      if (ok) boards.set(args.p_key, { rev: (row?.rev ?? -1) + 1, board: args.p_board });
+      const ok = !row?.deleted && (row?.rev ?? -1) === args.p_expected;
+      if (ok) boards.set(args.p_key, { ...row, rev: (row?.rev ?? -1) + 1, board: args.p_board });
       response = { ok, rev: ok ? boards.get(args.p_key).rev : null };
     }
     return { ok: true, json: async () => structuredClone(response) };
@@ -33,7 +41,7 @@ function database() {
   return { boards, fetch };
 }
 
-function app({ room = '', storage = {}, fetch, configured = Boolean(fetch) } = {}) {
+function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), confirm = () => true } = {}) {
   const ids = {};
   const timers = [];
   let download;
@@ -74,6 +82,8 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch) } = {
       });
     }
     click() { return this.onclick?.() ?? this.fire('click'); }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
     focus() { document.activeElement = this; }
     blur() { document.activeElement = new Element('body'); }
     matches(selector) {
@@ -97,7 +107,13 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch) } = {
   }
   for (const [, tag, id] of markup.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"/g)) ids[id] = new Element(tag);
   document.activeElement = new Element('body');
-  const location = { hash: room ? '#board=' + room : '', protocol: 'https:', href: 'https://example.test/mindboard/' };
+  let hash = room ? '#board=' + room : '';
+  const location = {
+    get hash() { return hash; },
+    set hash(value) { hash = value && !value.startsWith('#') ? '#' + value : value; },
+    protocol: 'https:',
+    get href() { return 'https://example.test/mindboard/' + hash; }
+  };
   const localStorage = Object.create({
     getItem: name => storage[name] ?? null,
     setItem(name, value) { storage[name] = value; this[name] = value; },
@@ -110,7 +126,7 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch) } = {
     URL: { createObjectURL: blob => { download = blob; return 'blob:export'; }, revokeObjectURL() {} },
     navigator: { clipboard: { async writeText(url) { clipboard = url; } } },
     window: { addEventListener() {} },
-    confirm: () => true,
+    confirm,
     setTimeout() {}, clearTimeout() {}, setInterval: callback => timers.push(callback),
     fetch,
     CLOUD: configured ? { url: 'https://db.example.test', key: 'sb_publishable_test' } : { url: '', key: '' }
@@ -232,8 +248,8 @@ test('shared edits survive reload offline and another board has independent data
   const local = app({ fetch });
   local.commit({ type: 'title', text: 'Independent board' });
   await local.ids.share.click();
-  assert.match(local.location.hash, /^board=[a-f0-9]{64}$/);
-  const other = app({ room: local.location.hash.slice(6), fetch });
+  assert.match(local.location.hash, /^#board=[a-f0-9]{64}$/);
+  const other = app({ room: local.location.hash.slice(7), fetch });
   await other.idle();
   assert.equal(other.snapshot().title, 'Independent board');
   assert.equal(boards.get(key).board.title, 'Project');
@@ -259,4 +275,73 @@ test('an import or deletion cannot silently discard another edit', async () => {
   await second.idle();
   assert.equal(second.ids.statusText.textContent, 'Edit needs review');
   assert.equal(boards.get(key).board.title, 'Saved title');
+});
+
+test('My Boards remembers opened links, creates a blank board and reserves deletion for its owner', async () => {
+  const { fetch, boards } = database();
+  const browser = app({ room: key, fetch });
+  await browser.idle();
+  browser.ids.myBoards.click();
+  assert.equal(browser.ids.boardsDialog.open, true);
+  const legacy = browser.ids.boardsList.children[0];
+  assert.equal(legacy.children[0].children[0].textContent, 'Project');
+  assert.deepEqual(legacy.children[1].children.map(item => item.textContent), ['Open']);
+
+  await browser.ids.newBoard.click();
+  assert.equal(browser.ids.boardsDialog.open, false);
+  const created = browser.location.hash.slice(7);
+  assert.notEqual(created, key);
+  assert.deepEqual(boards.get(created).board, { title: 'Untitled board', groups: [] });
+
+  let loseDeleteResponse = true;
+  const unreliable = async (url, request) => {
+    const response = await fetch(url, request);
+    if (loseDeleteResponse && url.endsWith('mindboard_delete')) {
+      loseDeleteResponse = false;
+      throw Error('Connection lost');
+    }
+    return response;
+  };
+  const owner = app({ room: created, fetch: unreliable, storage: browser.storage });
+  const guest = app({ room: created, fetch });
+  await owner.idle();
+  await guest.ids.share.click();
+  assert.equal(guest.clipboard(), guest.location.href);
+  assert.ok(!guest.clipboard().includes(boards.get(created).owner));
+  guest.ids.myBoards.click();
+  const guestActions = guest.ids.boardsList.children[0].children[1].children;
+  assert.deepEqual(guestActions.map(item => item.textContent), ['Open']);
+
+  const denied = await fetch('/rpc/mindboard_delete', {
+    body: JSON.stringify({ p_key: created, p_owner: created })
+  });
+  assert.equal(await denied.json(), false);
+
+  owner.ids.myBoards.click();
+  assert.equal(owner.ids.boardsList.children.length, 2);
+  const deleteButton = () => owner.ids.boardsList.children
+    .find(row => row.children[0].children[1].textContent === 'Owner').children[1].children[1];
+  await deleteButton().click();
+  assert.equal(owner.ids.boardsMessage.textContent, 'Connection lost');
+  await deleteButton().click();
+  assert.equal(owner.location.hash, '');
+  assert.equal(owner.ids.boardsList.children.length, 1);
+  assert.deepEqual(boards.get(created).board, {});
+  assert.equal(boards.get(key).board.title, 'Project');
+
+  await guest.poll();
+  assert.equal(guest.ids.statusText.textContent, 'Shared board unavailable');
+  assert.equal(guest.commit({ type: 'title', text: 'Cannot change a deleted board' }), false);
+  const recreate = await fetch('/rpc/mindboard_write', {
+    body: JSON.stringify({ p_key: created, p_expected: -1, p_board: newBoard() })
+  });
+  assert.equal((await recreate.json()).ok, false);
+});
+
+test('local mode keeps My Boards available and disables shared creation', () => {
+  const local = app();
+  local.ids.myBoards.click();
+  assert.equal(local.ids.boardsDialog.open, true);
+  assert.equal(local.ids.newBoard.disabled, true);
+  assert.equal(local.ids.groups.children.length, 4);
 });

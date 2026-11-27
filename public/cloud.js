@@ -12,11 +12,13 @@ function keyRole(key) {
 
 const cloudRole = keyRole(CLOUD.key);
 const configured = /^https:\/\//.test(CLOUD.url) && ['publishable', 'anon'].includes(cloudRole);
-const queueKey = () => roomKey() + '.change.';
+const queueKey = key => roomKey(key) + '.change.';
+const ownerKey = key => roomKey(key) + '.owner';
 let pending = [];
 let saving = false;
 let creating = false;
 let conflict = null;
+let boardUnavailable = false;
 
 function remember(entry) {
   entry.stored = write(queueKey() + entry.id, entry);
@@ -52,11 +54,7 @@ function queueChange(change, before) {
 }
 
 function forget(entry) {
-  try {
-    localStorage.removeItem(queueKey() + entry.id);
-  } catch {
-    // The compare-and-swap check still protects a change replayed after reload.
-  }
+  removeStored(queueKey() + entry.id);
 }
 
 function saveSnapshot() {
@@ -136,7 +134,7 @@ function updatePreview() {
 }
 
 async function sync() {
-  if (!room || !configured || saving || conflict) return;
+  if (!room || !configured || saving || conflict || boardUnavailable) return;
   saving = true;
   try {
     // A tab recovering a queue may share entries already acknowledged by another tab.
@@ -146,7 +144,16 @@ async function sync() {
       // Continue synchronizing the in-memory queue if browser storage is unavailable.
     }
     const remote = await rpc('mindboard_read', { p_key: room, p_known: pending.length ? null : rev });
-    if (!remote || !Number.isSafeInteger(remote.rev)) throw Error('Board not found or unavailable');
+    if (remote === null) {
+      boardUnavailable = true;
+      initialized = false;
+      const snapshot = read(roomKey());
+      if (snapshot) write(roomKey(), { ...snapshot, unavailable: true });
+      block('Shared board unavailable', 'This board may have been deleted. You can export any local copy from this device.');
+      status('Shared board unavailable', 'warn');
+      return;
+    }
+    if (!Number.isSafeInteger(remote?.rev)) throw Error('Invalid board response');
     const batch = pending.slice();
     if (remote.board || batch.length) {
       // New edits may arrive while the revision-only poll is in flight.
@@ -193,29 +200,47 @@ async function sync() {
   }
 }
 
+async function createSharedBoard(snapshot) {
+  if (creating) throw Error('A board is already being created.');
+  if (!configured || location.protocol === 'file:') throw Error('Shared boards require a configured web deployment.');
+  const key = roomId();
+  const token = roomId();
+  if (!write(ownerKey(key), { token, title: snapshot.title })) {
+    throw Error('Allow browser storage so Mindboard can save the owner credential.');
+  }
+  creating = true;
+  try {
+    const result = await rpc('mindboard_create', { p_key: key, p_owner: token, p_board: snapshot });
+    if (!result?.ok) {
+      removeStored(ownerKey(key));
+      throw Error('Could not create board');
+    }
+    write(roomKey(key), { base: snapshot, rev: result.rev });
+    return { key, rev: result.rev };
+  } finally {
+    creating = false;
+  }
+}
+
 async function share() {
   if (!configured) return notify('Connect Supabase to enable shared boards.');
   if (location.protocol === 'file:') return notify('Open Mindboard on a web server to create a shared link.');
+  if (room && !initialized) return notify('This shared board is unavailable.');
   if (!room) {
     if (creating) return;
-    creating = true;
     $('share').disabled = true;
     block('Creating shared board…', 'Saving your current board to the shared database.');
     try {
-      const key = roomId();
-      const result = await rpc('mindboard_write', { p_key: key, p_expected: -1, p_board: board });
-      if (!result?.ok) throw Error('Could not create board');
-      room = key;
+      const created = await createSharedBoard(board);
+      room = created.key;
       base = board;
-      rev = result.rev;
+      rev = created.rev;
       location.hash = 'board=' + room;
-      saveSnapshot();
       status('Shared · synced', 'good');
     } catch (error) {
       notify(error.message);
       return;
     } finally {
-      creating = false;
       $('share').disabled = false;
       $('blocking').hidden = true;
     }
