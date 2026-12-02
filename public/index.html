@@ -6,8 +6,12 @@
 <meta name="referrer" content="no-referrer">
 <title>Mindboard — shared project canvas</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="celebrations.css">
 <script defer src="config.js"></script>
 <script defer src="board.js"></script>
+<script defer src="celebration-decorations.js"></script>
+<script defer src="celebration-particles.js"></script>
+<script defer src="celebrations.js"></script>
 <script defer src="app.js"></script>
 <script defer src="cloud.js"></script>
 <script defer src="boards.js"></script>
@@ -34,11 +38,19 @@
 <button id="myBoards">My Boards</button>
 <button id="export">Export</button>
 <button id="import">Import</button>
+<label class="celebration-setting">Celebrations
+<select id="celebrationLevel">
+  <option value="full">Full</option>
+  <option value="subtle">Subtle</option>
+  <option value="off">Off</option>
+</select>
+</label>
 <input type="file" id="file" class="file-input" accept="application/json,.json">
 </div>
 </header>
 <main class="viewport" id="viewport" aria-label="Project canvas">
 <div class="world" id="world"><svg class="links" id="links" width="40000" height="40000" viewBox="-20000 -20000 40000 40000" aria-hidden="true"></svg>
+<div id="celebrationDecorations" class="celebration-decorations" aria-hidden="true"></div>
 <div class="hub" id="hub">
 <input id="projectName" type="text" aria-label="Project title" maxlength="100">
 <div class="hub-number" id="totalPercent">0%</div>
@@ -52,6 +64,7 @@
 <div id="groups">
 </div>
 </div>
+<canvas id="celebrationCanvas" class="celebration-canvas" aria-hidden="true" hidden></canvas>
 <div class="tools">
 <button id="minus" aria-label="Zoom out">−</button>
 <span class="zoom" id="zoom">100%</span>

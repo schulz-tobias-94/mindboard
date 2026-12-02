@@ -19,6 +19,7 @@ let saving = false;
 let creating = false;
 let conflict = null;
 let boardUnavailable = false;
+let seenRemoteBoard = false;
 
 function remember(entry) {
   entry.stored = write(queueKey() + entry.id, entry);
@@ -128,9 +129,10 @@ function resolveConflict(keepMine) {
   sync();
 }
 
-function updatePreview() {
+function updatePreview(quiet = false) {
   board = clone(base);
   for (const { change } of pending) board = apply(board, change);
+  celebrations.update(board, quiet);
   safeRender();
 }
 
@@ -147,6 +149,7 @@ async function sync() {
     const remote = await rpc('mindboard_read', { p_key: room, p_known: pending.length ? null : rev });
     if (remote === null) {
       boardUnavailable = true;
+      celebrations.stop();
       initialized = false;
       const snapshot = read(roomKey());
       if (snapshot) write(roomKey(), { ...snapshot, unavailable: true });
@@ -155,6 +158,7 @@ async function sync() {
       return;
     }
     if (!Number.isSafeInteger(remote?.rev)) throw Error('Invalid board response');
+    const firstSnapshot = !seenRemoteBoard;
     const batch = pending.slice();
     if (remote.board || batch.length) {
       // New edits may arrive while the revision-only poll is in flight.
@@ -175,7 +179,8 @@ async function sync() {
       rev = nextRev;
       const stored = saveSnapshot();
       pending.splice(0, result.applied).forEach(forget);
-      updatePreview();
+      seenRemoteBoard = true;
+      updatePreview(firstSnapshot);
       if (result.conflict) {
         conflict = result.conflict;
         showConflict(conflict);
@@ -186,6 +191,7 @@ async function sync() {
         return;
       }
     }
+    seenRemoteBoard = true;
     if (!initialized) {
       initialized = true;
       $('blocking').hidden = true;
@@ -234,6 +240,8 @@ async function share() {
     try {
       const created = await createSharedBoard(board);
       room = created.key;
+      celebrations.clear();
+      celebrations.update(board, true);
       hiddenGroups.clear();
       groupModes.clear();
       expandedTasks.clear();
@@ -265,12 +273,15 @@ $('keepMine').onclick = () => resolveConflict(true);
 $('share').onclick = share;
 window.addEventListener('hashchange', () => {
   const current = new URLSearchParams(location.hash.slice(1)).get('board');
-  if (current !== room) location.reload();
+  if (current !== room) {
+    celebrations.clear();
+    location.reload();
+  }
 });
 
 if (room) {
   restoreQueue();
-  updatePreview();
+  updatePreview(true);
   if (configured) {
     if (!initialized) block('Opening shared board…', 'Connecting to the shared database.');
     sync();
@@ -281,6 +292,7 @@ if (room) {
 } else {
   const stored = write(localKey, board);
   status(stored ? 'Local · saved on this device' : 'Browser storage unavailable', stored ? 'good' : 'warn');
+  celebrations.update(board, true);
   render();
 }
 fit();

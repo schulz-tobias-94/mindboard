@@ -2,6 +2,8 @@
 
 Mindboard is a browser-based project canvas. Add groups and tasks, check off work to update group and project progress, and drag group headers to move cards. Drag the background to pan, scroll or use the zoom buttons to zoom, and click **Fit board** to see the full canvas. Use **Export** to save a JSON backup and **Import** to restore it.
 
+Use **Celebrations** to choose **Full**, **Subtle**, or **Off**. The choice is saved in this browser. Reduced-motion mode shows static decorations, and reopening an already completed board shows its decorations without replaying the animation.
+
 ## Develop locally
 
 Serve the static files with Python 3 and open [http://localhost:8000](http://localhost:8000).

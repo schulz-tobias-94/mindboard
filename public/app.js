@@ -66,6 +66,9 @@ function commit(change, focus, renderNow = true, before = readChange(board, chan
     return false;
   }
   board = next;
+  const replaced = change.type === 'replace';
+  if (replaced) celebrations.clear();
+  celebrations.update(board, replaced);
   if (room) {
     queueChange(change, before);
     sync();
@@ -133,7 +136,6 @@ function updateHub() {
   $('totalPercent').textContent = t.p + '%';
   $('totalCount').textContent = `${t.done} of ${t.n} tasks completed · ${board.groups.length} groups`;
   $('totalFill').style.width = t.p + '%';
-  $('totalFill').style.background = t.complete ? '#278568' : '#5576c7';
   $('hub').classList.toggle('finished', t.complete);
 }
 const projectName = $('projectName');
@@ -529,11 +531,18 @@ function render(focus) {
 function drawLinks() {
   const svg = $('links');
   svg.replaceChildren();
+  const groups = new Map(board.groups.map(group => [group.id, group]));
+  const geometry = new Map();
   for (const card of $('groups').children) {
-    const g = board.groups.find(x => x.id === card.dataset.group);
+    const g = groups.get(card.dataset.group);
     if (!g) continue;
-    const x = parseFloat(card.style.left) + card.offsetWidth / 2,
-      y = parseFloat(card.style.top) + card.offsetHeight / 2;
+    const rect = {
+      card, x: parseFloat(card.style.left), y: parseFloat(card.style.top),
+      width: card.offsetWidth, height: card.offsetHeight
+    };
+    geometry.set(g.id, rect);
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
     const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     p.setAttribute('d', `M 0 0 C ${x * .5} 0, ${x * .5} ${y}, ${x} ${y}`);
     p.setAttribute('stroke', totals(g.tasks).complete ? '#85bda0' : colors[g.color]);
@@ -542,10 +551,14 @@ function drawLinks() {
     p.setAttribute('fill', 'none');
     svg.append(p);
   }
+  celebrations.layout(geometry);
 }
 function transform() {
   const vp = $('viewport');
-  $('world').style.transform = `translate(${vp.clientWidth / 2 + pan.x}px,${vp.clientHeight / 2 + pan.y}px) scale(${scale})`;
+  const x = vp.clientWidth / 2 + pan.x;
+  const y = vp.clientHeight / 2 + pan.y;
+  $('world').style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+  celebrations.view(x, y, scale);
   $('zoom').textContent = Math.round(scale * 100) + '%';
   $('viewport').style.backgroundSize = `${22 * scale}px ${22 * scale}px`;
   $('viewport').style.backgroundPosition = `${vp.clientWidth / 2 + pan.x}px ${vp.clientHeight / 2 + pan.y}px`;
@@ -752,3 +765,6 @@ $('file').onchange = async () => {
     notify('Could not import: ' + e.message);
   }
 };
+
+const celebrations = createCelebrations(vp, $('hub'), $('celebrationDecorations'),
+  $('celebrationCanvas'), $('celebrationLevel'));

@@ -94,6 +94,7 @@ function deleteBoard(key, title) {
       pending = [];
       initialized = false;
       boardUnavailable = true;
+      celebrations.clear();
       openBoard(null);
     }
   });

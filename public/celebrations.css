@@ -1,0 +1,118 @@
+.celebration-setting {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.celebration-setting select {
+  font: inherit;
+  color: var(--ink);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.celebration-decorations,
+.celebration-ornament,
+.celebration-canvas {
+  position: absolute;
+  pointer-events: none;
+}
+
+.celebration-decorations {
+  inset: 0;
+  z-index: 0;
+}
+
+.celebration-ornament {
+  opacity: 0;
+  transition: transform 390ms cubic-bezier(.22, .7, .35, 1.24), opacity 240ms ease;
+  transform-origin: 50% 82%;
+}
+
+.celebration-ornament svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.celebration-hat {
+  width: 55px;
+  height: 55px;
+  transform: translate(-62%, -28%) rotate(-24deg) scale(.8);
+}
+
+.celebration-hat.celebration-up {
+  opacity: 1;
+  transform: translate(-61%, -84%) rotate(20deg);
+}
+
+.celebration-crown {
+  top: -81px;
+  left: 0;
+  width: 72px;
+  height: 50px;
+  transform: translate(-50%, -22%) rotate(-17deg) scale(.8);
+}
+
+.celebration-crown.celebration-up {
+  opacity: 1;
+  transform: translate(-50%, -85%) rotate(-8deg);
+}
+
+.celebration-static {
+  transition: none;
+}
+
+.celebration-canvas {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+}
+
+#totalFill {
+  background: #5576c7;
+}
+
+.hub.finished #totalFill {
+  background: #278568;
+}
+
+.hub.celebration-gold #totalPercent {
+  color: #966420;
+}
+
+.hub.celebration-gold #totalFill {
+  background: linear-gradient(90deg, #e2a947, #f4cc70);
+}
+
+.celebration-bounce,
+.celebration-wave-bounce {
+  animation: celebration-bounce 520ms var(--celebration-delay, 0ms) ease-out;
+}
+
+.celebration-wave-bounce {
+  animation-name: celebration-bounce, celebration-glow;
+}
+
+@keyframes celebration-bounce {
+  0%, 100% { translate: 0 0; }
+  32% { translate: 0 -7px; }
+  67% { translate: 0 1px; }
+}
+
+@keyframes celebration-glow {
+  0%, 100% { box-shadow: 0 6px 21px #f4cc7000; }
+  38% { box-shadow: 0 0 0 3px #f4cc7070, 0 0 24px #f4cc7080; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .celebration-ornament { transition: none; }
+  .celebration-bounce, .celebration-wave-bounce { animation: none; }
+  .celebration-canvas { display: none; }
+}

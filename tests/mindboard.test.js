@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const scripts = ['board', 'app', 'cloud', 'boards'].map(name => readFileSync('public/' + name + '.js', 'utf8'));
+const scripts = ['board', 'celebration-decorations', 'celebration-particles', 'celebrations', 'app', 'cloud', 'boards'].map(name => readFileSync('public/' + name + '.js', 'utf8'));
 const markup = readFileSync('public/index.html', 'utf8');
 const key = 'a'.repeat(64);
 const newBoard = () => ({
@@ -41,16 +41,30 @@ function database() {
   return { boards, fetch };
 }
 
-function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), confirm = () => true } = {}) {
+function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), confirm = () => true, reducedMotion = false } = {}) {
   const ids = {};
   const timers = [];
+  const frames = new Map();
+  const windowListeners = {};
+  const documentListeners = {};
+  let time = 0;
+  let frameId = 0;
+  let reloaded = false;
+  const canvasCalls = [];
+  const canvasContext = new Proxy({}, {
+    get: (target, key) => target[key] ?? ((...args) => canvasCalls.push([key, ...args]))
+  });
+  const motion = {
+    matches: reducedMotion,
+    addEventListener(type, callback) { this[type] = callback; }
+  };
   let download;
   let clipboard;
   const document = {
     createElement: tag => new Element(tag),
     createElementNS: (_, tag) => new Element(tag),
     getElementById: id => ids[id],
-    addEventListener() {}
+    addEventListener(type, callback) { documentListeners[type] = callback; }
   };
   class Element {
     constructor(tag) {
@@ -69,10 +83,17 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), conf
       this.classList = {
         toggle: (name, force) => force ? this.classList.add(name) : this.classList.remove(name),
         add: name => { if (!this.className?.split(' ').includes(name)) this.className = (this.className || '') + ' ' + name; },
-        remove: name => { this.className = this.className?.split(' ').filter(item => item !== name).join(' '); }
+        remove: (...names) => { this.className = this.className?.split(' ').filter(item => !names.includes(item)).join(' '); }
       };
     }
-    append(...nodes) { this.children.push(...nodes); }
+    append(...nodes) {
+      this.children.push(...nodes);
+      for (const node of nodes) node.parent = this;
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this);
+    }
+    getContext() { return canvasContext; }
     replaceChildren() { this.children = []; }
     setAttribute(name, value) { this.attributes[name] = value; }
     addEventListener(type, callback) { this.listeners[type] = callback; }
@@ -112,6 +133,7 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), conf
     get hash() { return hash; },
     set hash(value) { hash = value && !value.startsWith('#') ? '#' + value : value; },
     protocol: 'https:',
+    reload() { reloaded = true; },
     get href() { return 'https://example.test/mindboard/' + hash; }
   };
   const localStorage = Object.create({
@@ -125,7 +147,13 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), conf
     structuredClone, TextEncoder, Blob, AbortSignal, crypto: webcrypto, atob,
     URL: { createObjectURL: blob => { download = blob; return 'blob:export'; }, revokeObjectURL() {} },
     navigator: { clipboard: { async writeText(url) { clipboard = url; } } },
-    window: { addEventListener() {} },
+    window: {
+      addEventListener(type, callback) { windowListeners[type] = callback; },
+      matchMedia: () => motion
+    },
+    performance: { now: () => time },
+    requestAnimationFrame(callback) { frames.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame(id) { frames.delete(id); },
     confirm,
     setTimeout() {}, clearTimeout() {}, setInterval: callback => timers.push(callback),
     fetch,
@@ -133,7 +161,15 @@ function app({ room = '', storage = {}, fetch, configured = Boolean(fetch), conf
   });
   for (const script of scripts) vm.runInContext(script, context);
   return {
-    ids, storage, context, location,
+    ids, storage, context, location, frames, canvasCalls, windowListeners, documentListeners, motion,
+    reloaded: () => reloaded,
+    frameAt(ms) {
+      time = ms;
+      canvasCalls.length = 0;
+      const due = [...frames.values()];
+      frames.clear();
+      for (const callback of due) callback(time);
+    },
     snapshot: () => JSON.parse(vm.runInContext('JSON.stringify(board)', context)),
     commit: change => vm.runInContext('commit(' + JSON.stringify(change) + ')', context),
     idle: () => new Promise(resolve => setImmediate(resolve)),
@@ -538,4 +574,188 @@ test('a queued manual check cannot complete a parent after a subtask is added', 
   await second.idle();
   assert.match(second.ids.blockMessage.textContent, /can no longer be applied/);
   assert.equal(boards.get(key).board.groups[0].tasks[0].done, false);
+});
+
+function celebrationBoard(local, groups, completed = false) {
+  const board = {
+    title: 'Release checklist',
+    groups: Array.from({ length: groups }, (_, index) => ({
+      id: 'group-' + index, title: 'Group ' + index, color: 0,
+      x: (index % 5) * 55 - 140, y: 30 + index % 4 * 32,
+      tasks: [{ id: 'task-' + index, text: 'Task ' + index, done: completed }]
+    }))
+  };
+  local.commit({ type: 'replace', board });
+  return board;
+}
+
+const completeTask = (local, index, done = true) => local.commit({
+  type: 'done', g: 'group-' + index, t: 'task-' + index, done
+});
+
+const activeOrnaments = client => client.ids.celebrationDecorations.children
+  .filter(node => node.className?.split(' ').includes('celebration-up'));
+
+test('group celebrations track geometry and cancel on completion reversals', () => {
+  const local = app();
+  celebrationBoard(local, 2);
+  completeTask(local, 0);
+  assert.equal(local.frames.size, 1);
+  assert.match(local.ids.groups.children[0].className, /celebration-bounce/);
+  const hat = activeOrnaments(local)[0];
+  assert.match(hat.className, /celebration-hat/);
+  assert.match(hat.innerHTML, /<svg/);
+  local.frameAt(50);
+  assert.ok(local.canvasCalls.some(([method]) => method === 'clip'));
+
+  let card = local.ids.groups.children[0];
+  card.children[1].fire('pointerdown', { button: 0, pointerId: 7, clientX: 100, clientY: 100 });
+  local.ids.viewport.fire('pointermove', { pointerId: 7, clientX: 140, clientY: 130 });
+  assert.equal(parseFloat(hat.style.left), parseFloat(card.style.left) + card.offsetWidth - 14);
+  assert.equal(hat.style.top, card.style.top);
+  local.ids.viewport.fire('pointerup', { pointerId: 7 });
+  local.ids.plus.click();
+  const zoomed = local.ids.world.style.transform;
+  local.ids.viewport.fire('pointerdown', { button: 0, pointerId: 8, clientX: 50, clientY: 50 });
+  local.ids.viewport.fire('pointermove', { pointerId: 8, clientX: 80, clientY: 95 });
+  local.ids.viewport.fire('pointerup', { pointerId: 8 });
+  assert.notEqual(local.ids.world.style.transform, zoomed);
+  local.frameAt(180);
+  assert.ok(local.canvasCalls.some(([method]) => method === 'translate'));
+
+  completeTask(local, 0, false);
+  assert.equal(activeOrnaments(local).length, 0);
+  assert.equal(local.frames.size, 0);
+  assert.equal(local.ids.celebrationCanvas.hidden, true);
+  completeTask(local, 0);
+  local.commit({ type: 'addTask', g: 'group-0', task: { id: 'extra', text: 'Review', done: false } });
+  assert.equal(local.frames.size, 0);
+  assert.equal(activeOrnaments(local).length, 0);
+  local.commit({ type: 'removeTask', g: 'group-0', t: 'extra' });
+  assert.equal(local.frames.size, 1);
+  local.commit({ type: 'removeGroup', g: 'group-0' });
+  assert.equal(local.frames.size, 0);
+  assert.equal(local.ids.celebrationDecorations.children.length, 1);
+});
+
+test('grand celebration runs the wave, rain and finale, with static imports and refreshes', () => {
+  const local = app();
+  const board = celebrationBoard(local, 2);
+  completeTask(local, 0);
+  completeTask(local, 1);
+  assert.equal(activeOrnaments(local).length, 3);
+  assert.match(local.ids.hub.className, /celebration-gold/);
+  assert.match(local.ids.hub.className, /celebration-wave-bounce/);
+  local.frameAt(650);
+  assert.ok(local.canvasCalls.some(([method]) => method === 'lineTo'));
+  local.frameAt(1250);
+  assert.match(local.ids.groups.children[0].className, /celebration-wave-bounce/);
+  assert.ok(local.canvasCalls.some(([method]) => method === 'translate'));
+  local.frameAt(5200);
+  assert.equal(local.frames.size, 0);
+  assert.equal(local.ids.celebrationCanvas.hidden, true);
+  assert.equal(activeOrnaments(local).length, 3);
+
+  const reopened = app({ storage: local.storage });
+  assert.equal(activeOrnaments(reopened).length, 3);
+  assert.equal(reopened.frames.size, 0);
+  completeTask(local, 1, false);
+  completeTask(local, 1);
+  local.frameAt(5850);
+  completeTask(local, 1, false);
+  assert.equal(local.frames.size, 0);
+  assert.equal(activeOrnaments(local).length, 1);
+  assert.doesNotMatch(local.ids.hub.className, /celebration-gold/);
+  assert.equal(local.ids.celebrationCanvas.hidden, true);
+  board.groups.forEach(group => { group.tasks[0].done = true; });
+  local.commit({ type: 'replace', board });
+  assert.equal(activeOrnaments(local).length, 3);
+  assert.equal(local.frames.size, 0);
+  celebrationBoard(local, 0);
+  assert.equal(activeOrnaments(local).length, 0);
+  assert.equal(local.frames.size, 0);
+  local.commit({ type: 'replace', board: { title: 'Empty group', groups: [
+    { id: 'empty', title: 'Empty', color: 0, x: 200, y: 0, tasks: [] }
+  ] } });
+  assert.equal(activeOrnaments(local).length, 0);
+});
+
+test('shared completion runs once across acknowledgements and board switches cancel effects', async () => {
+  const { fetch, boards } = database();
+  const local = app({ room: key, fetch });
+  const collaborator = app({ room: key, fetch });
+  await local.idle();
+  collaborator.commit({ type: 'done', g: 'group', t: 'task', done: true });
+  await collaborator.idle();
+  await local.poll();
+  assert.equal(activeOrnaments(local).length, 2);
+  assert.equal(local.frames.size, 1);
+  local.frameAt(5100);
+  await local.poll();
+  assert.equal(local.frames.size, 0);
+  const fresh = app({ room: key, fetch, storage: {
+    ['mindboard.room.' + key]: JSON.stringify({ base: newBoard(), rev: 0 })
+  } });
+  await fresh.idle();
+  assert.equal(activeOrnaments(fresh).length, 2);
+  assert.equal(fresh.frames.size, 0);
+
+  const row = boards.get(key);
+  row.board.groups[0].tasks[0].done = false;
+  row.rev++;
+  await local.poll();
+  row.board.groups[0].tasks[0].done = true;
+  row.rev++;
+  await local.poll();
+  assert.equal(local.frames.size, 1);
+  local.location.hash = '';
+  local.windowListeners.hashchange();
+  assert.equal(local.reloaded(), true);
+  assert.equal(local.frames.size, 0);
+  assert.equal(activeOrnaments(local).length, 0);
+});
+
+test('celebration preferences persist locally and reduced motion stays static', () => {
+  const local = app();
+  celebrationBoard(local, 1);
+  completeTask(local, 0);
+  local.frameAt(1200);
+  local.ids.celebrationLevel.value = 'off';
+  local.ids.celebrationLevel.fire('change');
+  assert.equal(local.frames.size, 0);
+  assert.equal(local.ids.celebrationCanvas.hidden, true);
+  assert.equal(activeOrnaments(local).length, 0);
+  assert.equal(app({ storage: local.storage }).ids.celebrationLevel.value, 'off');
+
+  local.ids.celebrationLevel.value = 'subtle';
+  local.ids.celebrationLevel.fire('change');
+  assert.equal(activeOrnaments(local).length, 2);
+  completeTask(local, 0, false);
+  completeTask(local, 0);
+  assert.equal(local.frames.size, 0);
+  const reduced = app({ reducedMotion: true });
+  assert.equal(reduced.ids.celebrationLevel.value, 'subtle');
+  reduced.ids.celebrationLevel.value = 'full';
+  reduced.ids.celebrationLevel.fire('change');
+  celebrationBoard(reduced, 1);
+  completeTask(reduced, 0);
+  assert.equal(reduced.frames.size, 0);
+  assert.equal(activeOrnaments(reduced).length, 2);
+});
+
+test('full-board effects stay bounded on a 150-group Mindboard', () => {
+  const local = app();
+  const board = celebrationBoard(local, 150, true);
+  board.groups[0].tasks[0].done = false;
+  local.commit({ type: 'replace', board });
+  completeTask(local, 0);
+  let largestFrame = 0;
+  for (let ms = 16; ms <= 5100; ms += 16) {
+    local.frameAt(ms);
+    largestFrame = Math.max(largestFrame, local.canvasCalls.filter(([method]) => method === 'translate').length);
+    assert.ok(local.frames.size <= 1);
+  }
+  assert.ok(largestFrame > 0 && largestFrame <= 240);
+  assert.equal(local.frames.size, 0);
+  assert.equal(activeOrnaments(local).length, 151);
 });
